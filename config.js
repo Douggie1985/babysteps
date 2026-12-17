@@ -5,5 +5,5 @@
 //  Instrucciones: ⚙️ Perfil → Sincronización con Google Drive.
 // ============================================================
 window.APP_CONFIG = {
-  googleClientId: ''
+  googleClientId: '1079712393074-lnepvagh9rp906d6681840vr7h0qnvmm.apps.googleusercontent.com'
 };
