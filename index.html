@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Baby Steps">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="stylesheet" href="assets/app.css?v=3">
+<link rel="stylesheet" href="assets/app.css?v=5">
 <script src="config.js"></script>
 <script src="assets/chart.umd.min.js"></script>
 <script src="assets/xlsx.full.min.js"></script>
@@ -122,6 +122,10 @@
           <label class="block text-sm"><span id="txLinkLabel" class="text-slate-500 dark:text-slate-400"></span>
             <select id="txLink" class="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"></select></label>
         </div>
+        <label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Forma de pago</span>
+          <select id="txPay" class="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"></select></label>
+        <label id="txResWrap" class="hidden items-center gap-2 text-sm"><input id="txRes" type="checkbox" class="w-4 h-4 accent-emerald-600"> Ya pasé este dinero a la Cuenta Reserva</label>
+        <p id="txPayHint" class="hidden text-xs text-slate-500 dark:text-slate-400"></p>
         <label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Descripción</span>
           <input id="txDesc" type="text" maxlength="80" placeholder="Ej. Supermercado" class="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"></label>
         <label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Monto</span>
@@ -468,13 +472,14 @@ function STEP_TXT(n) {
 /* =================== TRANSACCIONES =================== */
 function snowballNow() { return (STATUS?.extraOn ? S.bs2.extra : 0) + S.debts.filter(d => d.balance <= 0.005).reduce((a, d) => a + d.min, 0); }
 
-function addTx({ date, cat, desc, amount, linkDebt, linkFund }) {
+function addTx({ date, cat, desc, amount, linkDebt, linkFund, pay }) {
   amount = round2(amount);
   if (cat === 'Deudas' && linkDebt) {
     const card = cardByDebt(linkDebt);
-    if (card) { addCardMove(card, { date, type: 'Pago', desc, amount }); return cardPaidMsg(card); }
+    if (card) { addCardMove(card, { date, type: 'Pago', desc, amount, pay }); return cardPaidMsg(card); }
   }
   const t = { id: uid(), date, cat, desc: desc || '', amount };
+  if (pay) t.pay = pay;
   let msg = '';
   if (cat === 'Deudas' && linkDebt) {
     const d = S.debts.find(x => x.id === linkDebt);
@@ -948,35 +953,84 @@ function renderTxTab() {
   if (!$('#txDate').value) $('#txDate').value = today();
   $('#txMonth').value = txMonth;
   renderTxLinks();
+  renderTxPay();
 
   const spent = spentByCat(txMonth), total = Object.values(spent).reduce((a, b) => a + b, 0);
   $('#txTotal').textContent = `${monthName(txMonth)} · Total: ${money(total)}`;
   $('#txCatList').innerHTML = CATS.filter(c => spent[c.k]).sort((a, b) => spent[b.k] - spent[a.k]).map(c => `
     <div><div class="flex justify-between text-sm"><span><span class="inline-block w-2.5 h-2.5 rounded-full mr-2" style="background:${c.c}"></span>${c.k}</span><span class="font-semibold">${money(spent[c.k])} <span class="text-xs text-slate-400 font-normal">${Math.round(spent[c.k] / total * 100)}%</span></span></div>
     <div class="h-1.5 rounded-full bg-slate-100 dark:bg-slate-700 mt-1 overflow-hidden"><div class="h-full rounded-full" style="width:${spent[c.k] / total * 100}%;background:${c.c}"></div></div></div>`).join('') || '<p class="text-sm text-slate-400">Sin datos.</p>';
+  const byPay = {};
+  S.tx.filter(t => t.date.startsWith(txMonth)).forEach(t => { const k = payText(t); byPay[k] = byPay[k] || { v: 0, kind: payKind(t) }; byPay[k].v += t.amount; });
+  const payRows = Object.entries(byPay).filter(([, o]) => Math.abs(o.v) > 0.004).sort((a, b) => b[1].v - a[1].v);
+  if (payRows.length) $('#txCatList').insertAdjacentHTML('beforeend', `<div class="pt-3 mt-3 border-t border-slate-100 dark:border-slate-700"><p class="text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 mb-2">Por forma de pago</p>
+    ${payRows.map(([k, o]) => `<div class="flex justify-between items-center text-sm py-0.5">${payBadgeTxt(k, o.kind)}<span class="font-semibold">${money(o.v)}</span></div>`).join('')}</div>`);
   $('#txDonutEmpty').classList.toggle('hidden', total > 0);
   if (total) mkChart('txDonut', donutCfg(spent)); else if (charts.txDonut) { charts.txDonut.destroy(); delete charts.txDonut; }
 
   const f = $('#txFilter').value;
   const list = S.tx.filter(t => t.date.startsWith(txMonth) && (!f || t.cat === f)).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
   const listTotal = list.reduce((a, t) => a + t.amount, 0);
-  $('#txTable').innerHTML = list.length ? `<table class="w-full text-sm min-w-[560px]">
-    <thead><tr class="text-xs uppercase text-slate-500 dark:text-slate-400"><th class="text-left py-2">Fecha</th><th class="text-left py-2">Categoría</th><th class="text-left py-2">Descripción</th><th class="text-right py-2">Monto</th><th></th></tr></thead>
+  $('#txTable').innerHTML = list.length ? `<table class="w-full text-sm min-w-[680px]">
+    <thead><tr class="text-xs uppercase text-slate-500 dark:text-slate-400"><th class="text-left py-2">Fecha</th><th class="text-left py-2">Categoría</th><th class="text-left py-2">Descripción</th><th class="text-left py-2">Forma de pago</th><th class="text-right py-2">Monto</th><th></th></tr></thead>
     <tbody>${list.map(t => {
       let link = '';
       if (t.link?.type === 'debt') { const d = S.debts.find(x => x.id === t.link.id); link = `→ ${d ? esc(d.name) : 'deuda eliminada'}`; }
       if (t.link?.type === 'fund') link = `→ ${FUNDS[t.link.key] || ''}`;
       if (t.link?.type === 'withdraw') link = `← pagado con ${FUNDS[t.link.key] || 'fondo'}`;
-      if (t.link?.type === 'card') { const c = cardById(t.link.cardId); link = `💳 ${c ? esc(c.name) : 'tarjeta'}`; }
       return `<tr class="border-t border-slate-100 dark:border-slate-700">
         <td class="py-2 whitespace-nowrap text-slate-500">${t.date.slice(8, 10)}/${t.date.slice(5, 7)}</td>
         <td class="py-2"><span class="text-xs font-semibold px-2 py-0.5 rounded-full text-white" style="background:${CAT_COLOR[t.cat] || '#64748b'}">${esc(t.cat)}</span></td>
         <td class="py-2">${esc(t.desc) || '<span class="text-slate-400">—</span>'} ${link ? `<span class="text-xs text-emerald-600 dark:text-emerald-400">${link}</span>` : ''}</td>
+        <td class="py-2">${payBadge(t)}</td>
         <td class="py-2 text-right font-semibold">${money(t.amount)}</td>
         <td class="py-2 text-right"><button class="text-slate-400 hover:text-rose-500 px-2" title="Eliminar" data-action="tx-del" data-id="${t.id}">✕</button></td></tr>`;
     }).join('')}</tbody>
-    <tfoot><tr class="border-t-2 border-slate-200 dark:border-slate-600 font-bold"><td colspan="3" class="py-2">Total (${list.length})</td><td class="py-2 text-right">${money(listTotal)}</td><td></td></tr></tfoot></table>`
+    <tfoot><tr class="border-t-2 border-slate-200 dark:border-slate-600 font-bold"><td colspan="4" class="py-2">Total (${list.length})</td><td class="py-2 text-right">${money(listTotal)}</td><td></td></tr></tfoot></table>`
     : '<p class="text-sm text-slate-400 py-6 text-center">No hay transacciones para este filtro.</p>';
+}
+function payText(t) {
+  const p = t.pay || (t.link?.type === 'card' ? 'credit:' + t.link.cardId : t.link?.type === 'withdraw' ? 'fondo' : '');
+  if (p === 'efectivo') return 'Efectivo';
+  if (p === 'fondo') return 'Fondo de emergencia';
+  const pref = (w, n) => new RegExp('^' + w, 'i').test(n.normalize('NFD').replace(/[\u0300-\u036f]/g, '')) ? n : (w === 'debito' ? 'Débito ' : 'Crédito ') + n;
+  if (p.startsWith('debit:')) { const c = cardById(p.slice(6)); return pref('debito', c ? c.name : '(eliminada)'); }
+  if (p.startsWith('credit:')) { const c = cardById(p.slice(7)); return pref('credito', c ? c.name : '(eliminada)'); }
+  return 'Sin especificar';
+}
+function payKind(t) { const p = t.pay || (t.link?.type === 'card' ? 'credit:' : t.link?.type === 'withdraw' ? 'fondo' : ''); return p.split(':')[0]; }
+function payBadge(t) { return payBadgeTxt(payText(t), payKind(t)); }
+function payBadgeTxt(txt, kind) {
+  const cls = kind === 'efectivo' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+    : kind === 'credit' ? 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'
+    : kind === 'debit' ? 'bg-violet-50 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300';
+  const icon = kind === 'efectivo' ? '💵' : kind === 'credit' || kind === 'debit' ? '💳' : kind === 'fondo' ? '🏦' : '';
+  return `<span class="text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${cls}">${icon} ${esc(txt)}</span>`;
+}
+function renderTxPay() {
+  const sel = $('#txPay'); if (!sel) return;
+  const cat = $('#txCatSel').value, prev = sel.value;
+  const debits = (S.cards || []).filter(c => c.kind === 'debito'), credits = (S.cards || []).filter(c => c.kind !== 'debito');
+  const noCredit = cat === 'Deudas' || cat === 'Ahorro';
+  sel.innerHTML = `<option value="efectivo">💵 Efectivo</option>`
+    + (debits.length ? `<optgroup label="Tarjetas de débito">${debits.map(c => `<option value="debit:${c.id}">💳 ${esc(c.name)}${c.last4 ? ' ••' + esc(c.last4) : ''}</option>`).join('')}</optgroup>` : '')
+    + (credits.length && !noCredit ? `<optgroup label="Tarjetas de crédito">${credits.map(c => `<option value="credit:${c.id}">💳 ${esc(c.name)}${c.last4 ? ' ••' + esc(c.last4) : ''}</option>`).join('')}</optgroup>` : '');
+  let want = prev; if (!want) { try { want = localStorage.getItem('rbs_lastpay') || ''; } catch (e) {} }
+  sel.value = [...sel.options].some(o => o.value === want) ? want : 'efectivo';
+  updateTxPayHint();
+}
+function updateTxPayHint() {
+  const v = $('#txPay')?.value || '', hint = $('#txPayHint'), resW = $('#txResWrap');
+  const card = v.startsWith('credit:') ? cardById(v.slice(7)) : null;
+  resW.classList.toggle('hidden', !(card && card.reserveOn)); resW.classList.toggle('flex', !!(card && card.reserveOn));
+  if (card) {
+    const lim = num(card.limit), bal = cardBalance(card);
+    hint.innerHTML = `Se suma al saldo de <b>${esc(card.name)}</b>${card.debtId ? ' y a su deuda en el Baby Step 2' : ''}.${lim ? ` Disponible: ${money(lim - bal)} · uso ${Math.round(bal / lim * 100)}%.` : ''}`;
+    hint.classList.remove('hidden');
+  } else if (($('#txCatSel').value === 'Deudas' || $('#txCatSel').value === 'Ahorro') && (S.cards || []).some(c => c.kind !== 'debito')) {
+    hint.textContent = 'Los pagos a deudas y el ahorro no se hacen con tarjeta de crédito, por eso no aparecen aquí.';
+    hint.classList.remove('hidden');
+  } else hint.classList.add('hidden');
 }
 function renderTxLinks() {
   const cat = $('#txCatSel').value, wrap = $('#txLinkWrap'), sel = $('#txLink'), prev = sel.value;
@@ -1146,9 +1200,9 @@ function buildReportHTML(m) {
       <div>${donutImg ? `<img src="${donutImg}">` : ''}</div></div>` : '<p class="muted">Sin gastos registrados en este mes.</p>'}</div>
 
   <h2>Transacciones · ${monthName(m)} (${txs.length})</h2>
-  ${txs.length ? `<table><thead><tr><th>Fecha</th><th>Categoría</th><th>Descripción</th><th>Vinculado a</th><th class="r">Monto</th></tr></thead><tbody>
-    ${txs.map(t => `<tr><td>${t.date.slice(8, 10)}/${t.date.slice(5, 7)}/${t.date.slice(0, 4)}</td><td>${esc(t.cat)}</td><td>${esc(t.desc) || '—'}</td><td class="muted">${esc(txLinkText(t))}</td><td class="r">${money(t.amount)}</td></tr>`).join('')}
-    </tbody><tfoot><tr><td colspan="4">Total</td><td class="r">${money(spentTotal)}</td></tr></tfoot></table>` : '<p class="muted">Sin transacciones.</p>'}
+  ${txs.length ? `<table><thead><tr><th>Fecha</th><th>Categoría</th><th>Descripción</th><th>Forma de pago</th><th>Vinculado a</th><th class="r">Monto</th></tr></thead><tbody>
+    ${txs.map(t => `<tr><td>${t.date.slice(8, 10)}/${t.date.slice(5, 7)}/${t.date.slice(0, 4)}</td><td>${esc(t.cat)}</td><td>${esc(t.desc) || '—'}</td><td>${esc(payText(t))}</td><td class="muted">${esc(txLinkText(t))}</td><td class="r">${money(t.amount)}</td></tr>`).join('')}
+    </tbody><tfoot><tr><td colspan="5">Total</td><td class="r">${money(spentTotal)}</td></tr></tfoot></table>` : '<p class="muted">Sin transacciones.</p>'}
 
   <p class="muted" style="margin-top:16px;font-size:9px">Informe generado con la herramienta personal "Plan 7 Baby Steps". Las proyecciones son estimaciones y no constituyen asesoría financiera profesional.</p>`;
 }
@@ -1221,10 +1275,10 @@ function exportXlsx() {
 
   // 5. Transacciones
   const txs = txOf(m);
-  add('Transacciones ' + m, [['Fecha', 'Categoría', 'Descripción', 'Vinculado a', `Monto (${cur})`],
-    ...txs.map(t => [toDate(t.date), t.cat, t.desc, txLinkText(t), t.amount]),
-    ['', '', '', 'TOTAL', round2(txs.reduce((a, t) => a + t.amount, 0))]
-  ], [12, 16, 34, 30, 14], { 0: DATE, 4: CUR });
+  add('Transacciones ' + m, [['Fecha', 'Categoría', 'Descripción', 'Forma de pago', 'Vinculado a', `Monto (${cur})`],
+    ...txs.map(t => [toDate(t.date), t.cat, t.desc, payText(t), txLinkText(t), t.amount]),
+    ['', '', '', '', 'TOTAL', round2(txs.reduce((a, t) => a + t.amount, 0))]
+  ], [12, 16, 34, 24, 30, 14], { 0: DATE, 5: CUR });
 
   XLSX.writeFile(wb, `informe-babysteps-${m}.xlsx`);
   toast('Informe Excel descargado');
@@ -1446,6 +1500,7 @@ const ACTIONS = {
   'card-del': el => {
     const c = cardById(el.dataset.id); if (!c) return;
     if (!confirm(`¿Eliminar la tarjeta "${c.name}" con sus movimientos y estados de cuenta?` + (c.debtId ? '\n\nLa deuda vinculada del Baby Step 2 se conserva con su saldo actual.' : ''))) return;
+    S.tx.forEach(t => { if (t.pay === 'debit:' + c.id) t.pay = ''; });
     const ids = new Set(S.cardTx.filter(t => t.cardId === c.id).map(t => t.txId).filter(Boolean));
     S.tx = S.tx.filter(t => !ids.has(t.id));
     S.cardTx = S.cardTx.filter(t => t.cardId !== c.id);
@@ -1495,7 +1550,8 @@ document.addEventListener('change', e => {
   if (el.id === 'budMonth') { budMonth = el.value || monthKey(); renderBudget(); return; }
   if (el.id === 'txMonth') { txMonth = el.value || monthKey(); renderTxTab(); return; }
   if (el.id === 'txFilter') { renderTxTab(); return; }
-  if (el.id === 'txCatSel') { renderTxLinks(); return; }
+  if (el.id === 'txCatSel') { renderTxLinks(); renderTxPay(); return; }
+  if (el.id === 'txPay') { updateTxPayHint(); return; }
   if (el.id === 'cmType') { updateCardMoveForm(); return; }
   if (el.id === 'cmCycle') { cardCycle = el.value; renderCards(); return; }
   if (el.id === 'importFile') {
@@ -1526,9 +1582,20 @@ document.addEventListener('keydown', e => {
 });
 $('#txForm').addEventListener('submit', e => {
   e.preventDefault();
-  const amount = num($('#txAmt').value), date = $('#txDate').value, cat = $('#txCatSel').value, link = $('#txLink').value;
+  const amount = num($('#txAmt').value), date = $('#txDate').value, cat = $('#txCatSel').value, link = $('#txLink').value, pay = $('#txPay').value || 'efectivo';
   if (amount <= 0 || !date) return toast('Completa fecha y monto', 'warn');
-  const msg = addTx({ date, cat, desc: $('#txDesc').value.trim(), amount, linkDebt: cat === 'Deudas' ? link : '', linkFund: cat === 'Ahorro' ? link : '' });
+  try { localStorage.setItem('rbs_lastpay', pay); } catch (err) {}
+  let msg = '';
+  if (pay.startsWith('credit:')) {
+    const card = cardById(pay.slice(7));
+    if (!card) return toast('La tarjeta elegida ya no existe', 'warn');
+    addCardMove(card, { date, type: 'Compra', cat, desc: $('#txDesc').value.trim(), amount, reserve: $('#txRes').checked });
+    const u = num(card.limit) ? cardBalance(card) / num(card.limit) : 0;
+    if (u > UTIL_LIMIT) setTimeout(() => toast(`⚠ ${card.name} ya usa el ${Math.round(u * 100)}% de su límite`, 'warn'), 300);
+  } else {
+    msg = addTx({ date, cat, desc: $('#txDesc').value.trim(), amount, linkDebt: cat === 'Deudas' ? link : '', linkFund: cat === 'Ahorro' ? link : '', pay });
+  }
+  $('#txRes').checked = false;
   $('#txAmt').value = ''; $('#txDesc').value = '';
   txMonth = date.slice(0, 7);
   const beforeTx = STATUS;
@@ -1614,15 +1681,15 @@ function reservePending(c) {
   const list = S.cardTx.filter(t => t.cardId === c.id && t.reserve === 'pendiente');
   return { n: list.length, amt: round2(list.reduce((a, t) => a + t.amount, 0)) };
 }
-function addCardMove(c, { date, type, cat, desc, amount, reserve }) {
+function addCardMove(c, { date, type, cat, desc, amount, reserve, pay }) {
   amount = round2(amount);
   const t = { id: uid(), cardId: c.id, date, type, cat: '', desc: desc || '', amount };
-  const label = `${desc || type} · 💳 ${c.name}`;
+  const label = desc || type;
   if (isCharge(type)) {
     t.cat = SPEND_TYPES.includes(type) ? (cat || 'Personal') : 'Deudas';
     t.counted = true;
     if (c.reserveOn && SPEND_TYPES.includes(type)) t.reserve = reserve ? 'si' : 'pendiente';
-    const g = { id: uid(), date, cat: t.cat, desc: label, amount, link: { type: 'card', cardId: c.id, ctId: t.id } };
+    const g = { id: uid(), date, cat: t.cat, desc: label, amount, pay: 'credit:' + c.id, link: { type: 'card', cardId: c.id, ctId: t.id } };
     S.tx.push(g); t.txId = g.id;
   } else if (type === 'Devolución') {
     t.cat = cat || 'Personal';
@@ -1632,7 +1699,7 @@ function addCardMove(c, { date, type, cat, desc, amount, reserve }) {
     t.covered = round2(Math.min(amount, cardPool(c)));
     t.excess = round2(amount - t.covered);
     if (t.excess > 0.004) {
-      const g = { id: uid(), date, cat: 'Deudas', desc: `Abono a deuda · 💳 ${c.name}`, amount: t.excess, link: { type: 'card', cardId: c.id, ctId: t.id } };
+      const g = { id: uid(), date, cat: 'Deudas', desc: `Abono a deuda · 💳 ${c.name}`, amount: t.excess, ...(pay ? { pay } : {}), link: { type: 'card', cardId: c.id, ctId: t.id } };
       S.tx.push(g); t.txId = g.id;
     }
   }
@@ -1707,10 +1774,15 @@ function openCardForm(c, preDebt = '') {
   const debts = S.debts.filter(d => !taken.has(d.id));
   const pre = c || (preDebt ? { name: (S.debts.find(d => d.id === preDebt) || {}).name || '', debtId: preDebt, rate: (S.debts.find(d => d.id === preDebt) || {}).rate || '' } : {});
   const linkVal = c ? (c.debtId || '') : (preDebt || 'new');
+  const kind = c ? (c.kind === 'debito' ? 'debito' : 'credito') : 'credito';
   const html = `<div class="grid grid-cols-2 gap-3">
+    <label class="block text-sm col-span-2"><span class="text-slate-500 dark:text-slate-400">Tipo de tarjeta</span>
+      <select id="cfKind" class="${INPUT} mt-1" ${c ? 'disabled' : ''}><option value="credito" ${kind === 'credito' ? 'selected' : ''}>Crédito</option><option value="debito" ${kind === 'debito' ? 'selected' : ''}>Débito</option></select>
+      ${c ? '<span class="block text-xs text-slate-400 mt-0.5">El tipo no se puede cambiar después de crearla.</span>' : ''}</label>
     <div class="col-span-2">${fld('cfName', 'Nombre de la tarjeta', `type="text" maxlength="40" placeholder="Ej. TDC Cuscatlán DM" value="${esc(pre.name || '')}"`)}</div>
     ${fld('cfBank', 'Banco', `type="text" maxlength="30" value="${esc(pre.bank || '')}"`)}
     ${fld('cfLast4', 'Últimos 4 dígitos (opcional)', `type="text" inputmode="numeric" maxlength="4" value="${esc(pre.last4 || '')}"`)}
+    <div id="cfCredit" class="col-span-2 grid grid-cols-2 gap-3">
     ${fld('cfLimit', 'Límite de crédito', `type="number" min="0" step="0.01" value="${pre.limit ?? ''}"`)}
     ${fld('cfRate', 'Tasa de interés anual %', `type="number" min="0" step="0.01" value="${pre.rate ?? ''}"`, 'Ej. 49.99')}
     ${fld('cfCut', 'Día de corte (1–31)', `type="number" min="1" max="31" step="1" value="${pre.cutDay ?? ''}"`)}
@@ -1728,10 +1800,18 @@ function openCardForm(c, preDebt = '') {
       ${fld('cfMin', 'Pago mínimo mensual actual', `type="number" min="0" step="0.01" value="${c && c.debtId ? ((S.debts.find(d => d.id === c.debtId) || {}).min ?? '') : ''}"`, 'Para la bola de nieve')}
     </div>
     <label class="col-span-2 flex items-center gap-2 text-sm"><input id="cfReserve" type="checkbox" class="w-4 h-4 accent-emerald-600" ${c ? (c.reserveOn ? 'checked' : '') : 'checked'}> Uso Cuenta Reserva (aparto el dinero de cada compra)</label>
+    </div>
   </div>`;
   openHtmlModal(isNew ? 'Agregar tarjeta' : 'Editar tarjeta', html, isNew ? 'Agregar' : 'Guardar', () => {
     const name = $('#cfName').value.trim(), cut = Math.round(num($('#cfCut').value)), payDay = Math.round(num($('#cfPay').value));
-    if (!name) return modalErr('Escribe el nombre de la tarjeta (primer campo del formulario).', 'cfName');
+    if (!name) return modalErr('Escribe el nombre de la tarjeta.', 'cfName');
+    if ($('#cfKind').value === 'debito') {
+      const dc = c || { id: uid(), kind: 'debito' };
+      Object.assign(dc, { kind: 'debito', name, bank: $('#cfBank').value.trim(), last4: $('#cfLast4').value.replace(/\D/g, '').slice(0, 4) });
+      if (isNew) S.cards.push(dc);
+      cardSel = null; commit(); showTab('tarjetas'); toast(isNew ? `💳 Débito ${name} agregada` : 'Tarjeta actualizada');
+      return;
+    }
     if (cut < 1 || cut > 31) return modalErr('El día de corte debe estar entre 1 y 31.', 'cfCut');
     if (payDay < 1 || payDay > 31) return modalErr('El día límite de pago debe estar entre 1 y 31.', 'cfPay');
     if (num($('#cfLimit').value) <= 0) return modalErr('Escribe el límite de crédito para calcular el uso del 30%.', 'cfLimit');
@@ -1765,6 +1845,8 @@ function openCardForm(c, preDebt = '') {
   });
   const syncOpen = () => { const v = $('#cfLink').value; $('#cfOpenWrap').style.display = (isNew && v && v !== 'new') ? 'none' : ''; };
   $('#cfLink').onchange = syncOpen; syncOpen();
+  const syncKind = () => { const deb = $('#cfKind').value === 'debito'; $('#cfCredit').style.display = deb ? 'none' : ''; $('#cfName').placeholder = deb ? 'Ej. Débito Agrícola' : 'Ej. TDC Cuscatlán DM'; };
+  $('#cfKind').onchange = syncKind; syncKind();
 }
 
 function openCardPay(c) {
@@ -1852,8 +1934,9 @@ function cardTile(c) {
 function renderCards() {
   const root = $('#tab-tarjetas'); if (!root) return;
   if (cardSel && !cardById(cardSel)) cardSel = null;
-  if (cardSel) return renderCardDetail(cardById(cardSel), root);
-  const cards = S.cards || [];
+  if (cardSel) { const cs = cardById(cardSel); return cs.kind === 'debito' ? renderDebitDetail(cs, root) : renderCardDetail(cs, root); }
+  const cards = (S.cards || []).filter(c => c.kind !== 'debito'), debits = (S.cards || []).filter(c => c.kind === 'debito');
+  const mk = monthKey();
   const totBal = cards.reduce((a, c) => a + Math.max(0, cardBalance(c)), 0), totLim = cards.reduce((a, c) => a + num(c.limit), 0);
   const totInt = cards.reduce((a, c) => a + (c.cutDay ? interestEst(c, lastCut(c), today()) : 0), 0);
   const res = cards.reduce((a, c) => { const r = reservePending(c); return { n: a.n + r.n, amt: a.amt + r.amt }; }, { n: 0, amt: 0 });
@@ -1862,7 +1945,7 @@ function renderCards() {
   const u = totLim ? totBal / totLim : 0;
   root.innerHTML = `
   <div class="flex flex-wrap items-end justify-between gap-3 mb-4">
-    <div><h2 class="text-xl font-bold">Tarjetas de crédito</h2>
+    <div><h2 class="text-xl font-bold">Tarjetas</h2>
       <p class="text-sm text-slate-500 dark:text-slate-400">Cortes, fechas de pago, uso del límite e intereses. Las compras cuentan en tu presupuesto y los saldos alimentan la bola de nieve.</p></div>
     <button class="${BTN_P}" data-action="card-new">＋ Agregar tarjeta</button>
   </div>
@@ -1876,10 +1959,33 @@ function renderCards() {
     <div class="${CARD} !p-4"><p class="text-xs text-slate-500 dark:text-slate-400">Pendiente de pasar a Reserva</p><p class="text-xl font-bold ${res.n ? 'text-amber-600' : ''}">${money(res.amt)}</p><p class="text-[11px] text-slate-400">${res.n} compra(s)</p></div>
   </div>
   ${alerts.length ? `<div class="${CARD} !p-4 mb-4"><p class="text-sm font-semibold mb-2">Alertas</p><ul class="space-y-1.5 text-sm">${alerts.map(a => `<li class="flex gap-2"><span>${a.level === 'danger' ? '🔴' : a.level === 'warn' ? '🟠' : '🔵'}</span><button class="text-left hover:underline" data-action="card-open" data-id="${a.card.id}">${a.text}</button></li>`).join('')}</ul></div>` : ''}
+  <h3 class="font-semibold mb-3">Crédito</h3>
   <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">${cards.map(cardTile).join('')}</div>`
-  : `<div class="${CARD} text-center py-10"><p class="text-4xl mb-2">💳</p><p class="font-semibold">Aún no registras tarjetas</p>
+  : debits.length ? '' : `<div class="${CARD} text-center py-10"><p class="text-4xl mb-2">💳</p><p class="font-semibold">Aún no registras tarjetas</p>
       <p class="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">Agrega cada tarjeta con su límite, tasa, día de corte y días para pagar. Vincúlala con su deuda del Baby Step 2 para que compras y pagos muevan la bola de nieve.</p>
-      <button class="${BTN_P} mt-4" data-action="card-new">＋ Agregar tarjeta</button></div>`}`;
+      <button class="${BTN_P} mt-4" data-action="card-new">＋ Agregar tarjeta</button></div>`}
+  ${debits.length ? `<h3 class="font-semibold mt-6 mb-3">Débito</h3><div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">${debits.map(c => {
+    const spentM = S.tx.filter(t => t.pay === 'debit:' + c.id && t.date.startsWith(mk)).reduce((a, t) => a + t.amount, 0);
+    return `<button data-action="card-open" data-id="${c.id}" class="text-left rounded-2xl p-5 text-white shadow-sm bg-gradient-to-br from-violet-600 to-violet-900 hover:ring-2 hover:ring-emerald-500 transition">
+      <p class="font-bold truncate">${esc(c.name)}</p><p class="text-xs text-violet-200 truncate">${esc(c.bank || 'Débito')}${c.last4 ? ` · •••• ${esc(c.last4)}` : ''}</p>
+      <p class="text-xs text-violet-200 mt-4">Gastado en ${monthName(mk)}</p><p class="text-2xl font-extrabold">${money(spentM)}</p></button>`; }).join('')}</div>` : ''}`;
+}
+
+function renderDebitDetail(c, root) {
+  const list = S.tx.filter(t => t.pay === 'debit:' + c.id && t.date.startsWith(txMonth)).sort((a, b) => b.date.localeCompare(a.date));
+  const tot = list.reduce((a, t) => a + t.amount, 0);
+  root.innerHTML = `
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div class="flex items-center gap-3 min-w-0"><button class="${BTN_S} whitespace-nowrap shrink-0" data-action="card-back">← Tarjetas</button>
+      <div class="min-w-0"><h2 class="text-xl font-bold truncate">💳 ${esc(c.name)}</h2><p class="text-sm text-slate-500 dark:text-slate-400 truncate">Débito${c.bank ? ' · ' + esc(c.bank) : ''}${c.last4 ? ` · •••• ${esc(c.last4)}` : ''}</p></div></div>
+    <div class="flex gap-2"><button class="${BTN_S}" data-action="card-edit" data-id="${c.id}">✎ Editar</button><button class="${BTN_D}" data-action="card-del" data-id="${c.id}">Eliminar</button></div>
+  </div>
+  <div class="${CARD}">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3"><h3 class="font-semibold">Gastos de ${monthName(txMonth)}</h3><span class="font-bold">${money(tot)}</span></div>
+    ${list.length ? `<table class="w-full text-sm"><tbody>${list.map(t => `<tr class="border-t border-slate-100 dark:border-slate-700"><td class="py-2 text-slate-500 whitespace-nowrap">${fdate(t.date)}</td><td class="py-2">${esc(t.desc) || '—'} <span class="text-xs text-slate-400">· ${esc(t.cat)}</span></td><td class="py-2 text-right font-semibold">${money(t.amount)}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="text-sm text-slate-400 py-4 text-center">Sin gastos con esta tarjeta en el mes.</p>'}
+    <p class="text-xs text-slate-400 mt-3">Para registrar un gasto con esta tarjeta, usa 🧾 Gastos y elígela en "Forma de pago". El mes que se muestra es el seleccionado en el historial de Gastos.</p>
+  </div>`;
 }
 
 function renderCardDetail(c, root) {
