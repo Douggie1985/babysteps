@@ -348,8 +348,8 @@ function simulate(debts, extra) {
   const freed = debts.filter(d => d.balance <= 0.005).reduce((a, d) => a + d.min, 0);   // cuotas de deudas ya liquidadas
   const pool = list.reduce((a, d) => a + d.min, 0) + freed + (extra || 0);
   const res = {}, target = {}; let month = 0, totalPaid = 0, stuck = false;
-  if (!list.length) return { res, months: 0, totalPaid: 0, stuck: false };
-  if (pool <= 0) return { res, months: 0, totalPaid: 0, stuck: true };
+  if (!list.length) return { res, target, months: 0, totalPaid: 0, stuck: false };
+  if (pool <= 0) return { res, target, months: 0, totalPaid: 0, stuck: true };
   while (list.some(d => d.b > 0.005)) {
     month++;
     if (month > 600) { stuck = true; break; }
@@ -368,7 +368,7 @@ function simulate(debts, extra) {
 function snowPlan() {
   const st = STATUS, sim = st.sim;
   const rows = st.active.map((d, i) => {
-    const r = sim.res[d.id], t = sim.target[d.id];
+    const r = (sim.res || {})[d.id], t = (sim.target || {})[d.id];
     return { d, i, month: r ? r.month : null, snow: t ? t.pay : d.min, from: t ? t.month : null, onlyMin: !t };
   });
   let acc = snowballNow();
@@ -1015,7 +1015,15 @@ function renderProfile() {
 
 function renderAll() {
   STATUS = computeStatus();
-  renderHeader(); renderPanel(); renderSteps(); renderBudget(); renderTxTab(); renderProfile(); renderCards(); renderSyncUI();
+  const parts = [['tab-header', renderHeader], ['tab-panel', renderPanel], ['tab-pasos', renderSteps], ['tab-presupuesto', renderBudget], ['tab-gastos', renderTxTab], ['tab-perfil', renderProfile], ['tab-tarjetas', renderCards], ['syncCard', renderSyncUI]];
+  for (const [where, fn] of parts) {
+    try { fn(); }
+    catch (err) {
+      console.error('Error en', fn.name, err);
+      const box = document.getElementById(where);
+      if (box && where !== 'tab-header') box.insertAdjacentHTML('afterbegin', `<div class="mb-4 rounded-xl border border-rose-300 bg-rose-50 dark:bg-rose-900/20 p-3 text-sm text-rose-700 dark:text-rose-300"><b>⚠ Esta sección tuvo un error y no se mostró completa.</b> El resto de la app funciona. Detalle para soporte: ${esc(fn.name + ': ' + (err && err.message))}</div>`);
+    }
+  }
 }
 
 /* =================== INFORMES (PDF / EXCEL) =================== */
@@ -1732,6 +1740,7 @@ function openCardForm(c, preDebt = '') {
     Object.assign(card, { name, bank: $('#cfBank').value.trim(), last4: $('#cfLast4').value.replace(/\D/g, '').slice(0, 4),
       limit: round2(num($('#cfLimit').value)), rate: num($('#cfRate').value), cutDay: cut, payDay, grace: undefined,
       minPct: num($('#cfMinPct').value), base: Math.round(num($('#cfBase').value)) || 365, reserveOn: $('#cfReserve').checked });
+    if (link === 'new' && isNew && openBal > 0 && minPay <= 0) return modalErr('Escribe el pago mínimo mensual: lo necesita la bola de nieve del Baby Step 2.', 'cfMin');
     if (link === 'new') {
       const bal = isNew ? openBal : cardBalance(card);
       const d = { id: uid(), name, balance: Math.max(0, bal), original: Math.max(0, bal), min: minPay, rate: card.rate };

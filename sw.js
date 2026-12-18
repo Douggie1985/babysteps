@@ -1,6 +1,6 @@
 // Service worker: guarda la app en el dispositivo para que abra sin internet.
 // Cambia VERSION cuando publiques una actualización para refrescar la caché.
-const VERSION = 'babysteps-v3';
+const VERSION = 'babysteps-v4';
 const ASSETS = [
   './', './index.html', './config.js', './manifest.json',
   './assets/app.css?v=3', './assets/chart.umd.min.js', './assets/xlsx.full.min.js',
