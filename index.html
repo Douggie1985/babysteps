@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Baby Steps">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="stylesheet" href="assets/app.css?v=5">
+<link rel="stylesheet" href="assets/app.css?v=6">
 <script src="config.js"></script>
 <script src="assets/chart.umd.min.js"></script>
 <script src="assets/xlsx.full.min.js"></script>
@@ -1022,7 +1022,7 @@ function renderTxPay() {
 function updateTxPayHint() {
   const v = $('#txPay')?.value || '', hint = $('#txPayHint'), resW = $('#txResWrap');
   const card = v.startsWith('credit:') ? cardById(v.slice(7)) : null;
-  resW.classList.toggle('hidden', !(card && card.reserveOn)); resW.classList.toggle('flex', !!(card && card.reserveOn));
+  resW.classList.toggle('hidden', !card); resW.classList.toggle('flex', !!card);
   if (card) {
     const lim = num(card.limit), bal = cardBalance(card);
     hint.innerHTML = `Se suma al saldo de <b>${esc(card.name)}</b>${card.debtId ? ' y a su deuda en el Baby Step 2' : ''}.${lim ? ` Disponible: ${money(lim - bal)} · uso ${Math.round(bal / lim * 100)}%.` : ''}`;
@@ -1521,6 +1521,15 @@ const ACTIONS = {
     const t = S.cardTx.find(x => x.id === el.dataset.id); if (!t) return;
     t.reserve = t.reserve === 'si' ? 'pendiente' : 'si'; commit();
   },
+  'go-gasto': el => {
+    const pay = el.dataset.pay;
+    showTab('gastos');
+    if (pay.startsWith('credit:') && ['Deudas', 'Ahorro'].includes($('#txCatSel').value)) $('#txCatSel').value = 'Comida';
+    renderTxLinks(); renderTxPay();
+    if ([...$('#txPay').options].some(o => o.value === pay)) $('#txPay').value = pay;
+    updateTxPayHint();
+    setTimeout(() => { $('#txForm').scrollIntoView({ block: 'start', behavior: 'smooth' }); $('#txDesc').focus(); }, 150);
+  },
   'cm-prefill': el => { $('#cmType').value = 'Pago'; $('#cmAmt').value = el.dataset.v; updateCardMoveForm(); $('#cmAmt').focus(); },
   'st-new': el => openStatementForm(cardById(el.dataset.id)),
   'st-del': el => { if (!confirm('¿Eliminar este estado de cuenta?')) return; S.statements = S.statements.filter(x => x.id !== el.dataset.id); commit(); },
@@ -1688,7 +1697,10 @@ function addCardMove(c, { date, type, cat, desc, amount, reserve, pay }) {
   if (isCharge(type)) {
     t.cat = SPEND_TYPES.includes(type) ? (cat || 'Personal') : 'Deudas';
     t.counted = true;
-    if (c.reserveOn && SPEND_TYPES.includes(type)) t.reserve = reserve ? 'si' : 'pendiente';
+    if (SPEND_TYPES.includes(type) && (c.reserveOn || reserve)) {
+      t.reserve = reserve ? 'si' : 'pendiente';
+      if (!c.reserveOn) c.reserveOn = true;   // al marcar la casilla se activa el control de Cuenta Reserva de la tarjeta
+    }
     const g = { id: uid(), date, cat: t.cat, desc: label, amount, pay: 'credit:' + c.id, link: { type: 'card', cardId: c.id, ctId: t.id } };
     S.tx.push(g); t.txId = g.id;
   } else if (type === 'Devolución') {
@@ -1898,7 +1910,7 @@ function updateCardMoveForm() {
     hint.innerHTML = amt > 0 ? `De este pago, <b>${money(cov)}</b> cubren compras que ya contaste como gasto (no se vuelven a contar)${ex > 0.004 ? ` y <b>${money(ex)}</b> se registran como <b>abono a deuda</b> en la categoría Deudas` : ''}.` : 'Los pagos no se cuentan dos veces: primero cubren las compras ya registradas como gasto.';
   } else if (ty === 'Interés cobrado' || ty === 'Cargo / comisión') hint.textContent = 'Se suma al saldo y cuenta como gasto en la categoría Deudas.';
   else if (ty === 'Devolución') hint.textContent = 'Reduce el saldo y descuenta el gasto de la categoría elegida.';
-  else hint.textContent = 'Se suma al saldo de la tarjeta y cuenta como gasto del mes en la categoría elegida.';
+  else hint.textContent = 'Retiro de efectivo: se suma al saldo, genera interés desde el primer día y cuenta como gasto en la categoría elegida.';
 }
 function submitCardMove(c) {
   if (!c) return;
@@ -1981,10 +1993,11 @@ function renderDebitDetail(c, root) {
     <div class="flex gap-2"><button class="${BTN_S}" data-action="card-edit" data-id="${c.id}">✎ Editar</button><button class="${BTN_D}" data-action="card-del" data-id="${c.id}">Eliminar</button></div>
   </div>
   <div class="${CARD}">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-3"><h3 class="font-semibold">Gastos de ${monthName(txMonth)}</h3><span class="font-bold">${money(tot)}</span></div>
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3"><h3 class="font-semibold">Movimientos de ${monthName(txMonth)} · <span class="font-bold">${money(tot)}</span></h3>
+      <button class="${BTN_P}" data-action="go-gasto" data-pay="debit:${c.id}">🧾 Registrar compra con esta tarjeta</button></div>
     ${list.length ? `<table class="w-full text-sm"><tbody>${list.map(t => `<tr class="border-t border-slate-100 dark:border-slate-700"><td class="py-2 text-slate-500 whitespace-nowrap">${fdate(t.date)}</td><td class="py-2">${esc(t.desc) || '—'} <span class="text-xs text-slate-400">· ${esc(t.cat)}</span></td><td class="py-2 text-right font-semibold">${money(t.amount)}</td></tr>`).join('')}</tbody></table>`
       : '<p class="text-sm text-slate-400 py-4 text-center">Sin gastos con esta tarjeta en el mes.</p>'}
-    <p class="text-xs text-slate-400 mt-3">Para registrar un gasto con esta tarjeta, usa 🧾 Gastos y elígela en "Forma de pago". El mes que se muestra es el seleccionado en el historial de Gastos.</p>
+    <p class="text-xs text-slate-400 mt-3">Los gastos que registras en 🧾 Gastos con esta tarjeta aparecen aquí automáticamente. El mes es el seleccionado en el historial de Gastos.</p>
   </div>`;
 }
 
@@ -2005,7 +2018,7 @@ function renderCardDetail(c, root) {
   let run = cardBalance(c, from || '0000-00-00');
   const rows = moves.map(t => { run = round2(run + CARD_TYPES[t.type] * t.amount); return { t, run }; }).reverse();
   const statements = S.statements.filter(x => x.cardId === c.id).sort((a, b) => b.cut.localeCompare(a.cut));
-  const typeOpts = Object.keys(CARD_TYPES).map(k => `<option>${k}</option>`).join('');
+  const typeOpts = ['Pago', 'Interés cobrado', 'Cargo / comisión', 'Devolución', 'Retiro de efectivo'].map(k => `<option>${k}</option>`).join('');
   const catOpts = CATS.filter(x => x.k !== 'Ahorro' && x.k !== 'Deudas').map(x => `<option ${x.k === 'Comida' ? 'selected' : ''}>${x.k}</option>`).join('');
 
   root.innerHTML = `
@@ -2033,13 +2046,18 @@ function renderCardDetail(c, root) {
 
   <div class="grid lg:grid-cols-5 gap-4 mb-4">
     <div class="${CARD} lg:col-span-2 space-y-3">
-      <h3 class="font-semibold">Registrar movimiento</h3>
+      <div class="rounded-xl bg-sky-50 dark:bg-sky-900/20 border border-sky-200 dark:border-sky-800 p-3">
+        <p class="text-sm font-semibold">¿Hiciste una compra?</p>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mb-2">Las compras se registran en 🧾 Gastos: así cuentan en tu presupuesto y aparecen aquí automáticamente, una sola vez.</p>
+        <button class="${BTN_P} w-full" data-action="go-gasto" data-pay="credit:${c.id}">🧾 Registrar compra con esta tarjeta</button>
+      </div>
+      <h3 class="font-semibold pt-1">Pagos y cargos del banco</h3>
       <div class="grid grid-cols-2 gap-3">
         <label class="text-sm"><span class="text-slate-500 dark:text-slate-400">Fecha</span><input id="cmDate" type="date" value="${today()}" class="${INPUT} mt-1"></label>
         <label class="text-sm"><span class="text-slate-500 dark:text-slate-400">Tipo</span><select id="cmType" class="${INPUT} mt-1">${typeOpts}</select></label>
       </div>
       <label id="cmCatWrap" class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Categoría del presupuesto</span><select id="cmCat" class="${INPUT} mt-1">${catOpts}</select></label>
-      <label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Descripción</span><input id="cmDesc" type="text" maxlength="60" placeholder="Ej. Selectos Merliot" class="${INPUT} mt-1"></label>
+      <label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Descripción</span><input id="cmDesc" type="text" maxlength="60" placeholder="Ej. Pago desde banca en línea" class="${INPUT} mt-1"></label>
       <label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Monto</span><input id="cmAmt" type="number" min="0.01" step="0.01" placeholder="0.00" class="${INPUT} mt-1"></label>
       <label id="cmResWrap" class="flex items-center gap-2 text-sm"><input id="cmRes" type="checkbox" class="w-4 h-4 accent-emerald-600"> Ya pasé este dinero a la Cuenta Reserva</label>
       <p id="cmHint" class="text-xs text-slate-500 dark:text-slate-400"></p>
