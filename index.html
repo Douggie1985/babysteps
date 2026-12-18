@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Baby Steps">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="stylesheet" href="assets/app.css?v=2">
+<link rel="stylesheet" href="assets/app.css?v=3">
 <script src="config.js"></script>
 <script src="assets/chart.umd.min.js"></script>
 <script src="assets/xlsx.full.min.js"></script>
@@ -1574,7 +1574,14 @@ function lastCut(c, ref = today()) {
   return dstr(k);
 }
 function shiftCut(c, cut, n) { const k = dparse(cut); return dstr(cutOn(k.getFullYear(), k.getMonth() + n, c.cutDay)); }
-const dueFor = (c, cut) => addDays(cut, num(c.grace) || 0);
+function dueFor(c, cut) {
+  if (c.payDay) {
+    const k = dparse(cut); let d = cutOn(k.getFullYear(), k.getMonth(), c.payDay);
+    if (dstr(d) <= cut) d = cutOn(k.getFullYear(), k.getMonth() + 1, c.payDay);
+    return dstr(d);
+  }
+  return addDays(cut, num(c.grace) || 0);
+}
 function nextDue(c) { const l = lastCut(c), d1 = dueFor(c, l); return d1 >= today() ? d1 : dueFor(c, shiftCut(c, l, 1)); }
 function interestEst(c, from, to) {   // from exclusivo, to inclusivo
   const r = num(c.rate) / 100 / (num(c.base) || 365);
@@ -1669,10 +1676,19 @@ function openHtmlModal(title, html, okText, onOk) {
   m.innerHTML = `<div class="absolute inset-0 bg-slate-900/60" data-action="modal-close"></div>
     <div class="relative ${CARD} w-full max-w-lg mx-4 fade-in max-h-[92vh] overflow-y-auto">
       <h3 class="font-bold text-lg mb-4">${esc(title)}</h3>${html}
+      <p id="mf-err" class="hidden mt-4 rounded-lg bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 text-sm font-semibold px-3 py-2"></p>
       <div class="flex justify-end gap-2 mt-5"><button class="${BTN_S}" data-action="modal-close">Cancelar</button><button class="${BTN_P}" id="mf-ok">${okText}</button></div></div>`;
   m.classList.remove('hidden'); m.classList.add('flex');
   $('#mf-ok').onclick = () => { if (onOk() !== false) closeModal(); };
   setTimeout(() => m.querySelector('input')?.focus(), 50);
+}
+function modalErr(msg, fieldId) {
+  const e = $('#mf-err'); if (e) { e.textContent = '⚠ ' + msg; e.classList.remove('hidden'); }
+  document.querySelectorAll('#modal .ring-rose-500').forEach(x => x.classList.remove('ring-2', 'ring-rose-500'));
+  const f = fieldId && $('#' + fieldId);
+  if (f) { f.classList.add('ring-2', 'ring-rose-500'); f.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => f.focus(), 250); }
+  else e?.scrollIntoView({ block: 'nearest' });
+  return false;
 }
 const fld = (id, label, attrs = '', hint = '') => `<label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">${label}</span>
   <input id="${id}" ${attrs} class="${INPUT} mt-1">${hint ? `<span class="block text-xs text-slate-400 mt-0.5">${hint}</span>` : ''}</label>`;
@@ -1690,7 +1706,7 @@ function openCardForm(c, preDebt = '') {
     ${fld('cfLimit', 'Límite de crédito', `type="number" min="0" step="0.01" value="${pre.limit ?? ''}"`)}
     ${fld('cfRate', 'Tasa de interés anual %', `type="number" min="0" step="0.01" value="${pre.rate ?? ''}"`, 'Ej. 49.99')}
     ${fld('cfCut', 'Día de corte (1–31)', `type="number" min="1" max="31" step="1" value="${pre.cutDay ?? ''}"`)}
-    ${fld('cfGrace', 'Días para pagar después del corte', `type="number" min="0" max="60" step="1" value="${pre.grace ?? ''}"`, 'Ej. corte 8 y pago el 4 del mes siguiente = 27')}
+    ${fld('cfPay', 'Día límite de pago (1–31)', `type="number" min="1" max="31" step="1" value="${pre.payDay ?? (pre.grace && pre.cutDay ? dparse(dueFor(pre, lastCut(pre))).getDate() : '')}"`, 'El día del mes en que vence el pago. Ej. corte el 8 → pago el 4 del mes siguiente: escribe 4')}
     ${fld('cfMinPct', '% de pago mínimo (opcional)', `type="number" min="0" step="0.01" value="${pre.minPct ?? ''}"`, 'Para estimar el mínimo, ej. 1.5')}
     ${fld('cfBase', 'Días base del año', `type="number" min="360" max="366" step="1" value="${pre.base ?? 365}"`)}
     <label class="block text-sm col-span-2"><span class="text-slate-500 dark:text-slate-400">Vincular con deuda del Baby Step 2</span>
@@ -1706,13 +1722,15 @@ function openCardForm(c, preDebt = '') {
     <label class="col-span-2 flex items-center gap-2 text-sm"><input id="cfReserve" type="checkbox" class="w-4 h-4 accent-emerald-600" ${c ? (c.reserveOn ? 'checked' : '') : 'checked'}> Uso Cuenta Reserva (aparto el dinero de cada compra)</label>
   </div>`;
   openHtmlModal(isNew ? 'Agregar tarjeta' : 'Editar tarjeta', html, isNew ? 'Agregar' : 'Guardar', () => {
-    const name = $('#cfName').value.trim(), cut = Math.round(num($('#cfCut').value));
-    if (!name) { toast('Escribe el nombre de la tarjeta', 'warn'); return false; }
-    if (cut < 1 || cut > 31) { toast('El día de corte debe estar entre 1 y 31', 'warn'); return false; }
+    const name = $('#cfName').value.trim(), cut = Math.round(num($('#cfCut').value)), payDay = Math.round(num($('#cfPay').value));
+    if (!name) return modalErr('Escribe el nombre de la tarjeta (primer campo del formulario).', 'cfName');
+    if (cut < 1 || cut > 31) return modalErr('El día de corte debe estar entre 1 y 31.', 'cfCut');
+    if (payDay < 1 || payDay > 31) return modalErr('El día límite de pago debe estar entre 1 y 31.', 'cfPay');
+    if (num($('#cfLimit').value) <= 0) return modalErr('Escribe el límite de crédito para calcular el uso del 30%.', 'cfLimit');
     const link = $('#cfLink').value, openBal = round2(num($('#cfOpen').value)), minPay = round2(num($('#cfMin').value));
     const card = c || { id: uid(), opening: { balance: 0, date: today() } };
     Object.assign(card, { name, bank: $('#cfBank').value.trim(), last4: $('#cfLast4').value.replace(/\D/g, '').slice(0, 4),
-      limit: round2(num($('#cfLimit').value)), rate: num($('#cfRate').value), cutDay: cut, grace: Math.round(num($('#cfGrace').value)),
+      limit: round2(num($('#cfLimit').value)), rate: num($('#cfRate').value), cutDay: cut, payDay, grace: undefined,
       minPct: num($('#cfMinPct').value), base: Math.round(num($('#cfBase').value)) || 365, reserveOn: $('#cfReserve').checked });
     if (link === 'new') {
       const bal = isNew ? openBal : cardBalance(card);
@@ -1746,7 +1764,7 @@ function openCardPay(c) {
     ${fld('cpAmt', 'Monto del pago', `type="number" min="0.01" step="0.01" value="${st ? st.min || '' : ''}"`)}
     ${fld('cpDate', 'Fecha', `type="date" value="${today()}"`)}`;
   openHtmlModal(`Pago a ${c.name}`, html, 'Registrar pago', () => {
-    const amt = num($('#cpAmt').value); if (amt <= 0) { toast('Monto inválido', 'warn'); return false; }
+    const amt = num($('#cpAmt').value); if (amt <= 0) return modalErr('Escribe el monto del pago.', 'cpAmt');
     addCardMove(c, { date: $('#cpDate').value || today(), type: 'Pago', desc: 'Pago ' + c.name, amount: amt });
     const msg = cardPaidMsg(c); commit(); msg ? toast(msg, 'party') : toast(`Pago de ${money(amt)} aplicado a ${c.name}`);
   });
@@ -1766,8 +1784,8 @@ function openStatementForm(c) {
     ${c.debtId ? `<label class="flex items-center gap-2 text-sm mt-3"><input id="sfUpd" type="checkbox" class="w-4 h-4 accent-emerald-600" checked> Usar este pago mínimo en la bola de nieve (Baby Step 2)</label>` : ''}`;
   openHtmlModal(`Estado de cuenta · ${c.name}`, html, 'Guardar', () => {
     const s = { id: uid(), cardId: c.id, cut: $('#sfCut').value, due: $('#sfDue').value, balance: round2(num($('#sfBal').value)), min: round2(num($('#sfMin').value)) };
-    if (!s.cut || !s.due) { toast('Completa las fechas', 'warn'); return false; }
-    if (s.due < s.cut) { toast('La fecha límite debe ser posterior al corte', 'warn'); return false; }
+    if (!s.cut || !s.due) return modalErr('Completa las fechas de corte y de pago.', s.cut ? 'sfDue' : 'sfCut');
+    if (s.due < s.cut) return modalErr('La fecha límite debe ser posterior al corte.', 'sfDue');
     const ii = num($('#sfInt').value), ff = num($('#sfFee').value);
     if (ii > 0) addCardMove(c, { date: s.cut, type: 'Interés cobrado', desc: 'Interés del estado de cuenta', amount: ii });
     if (ff > 0) addCardMove(c, { date: s.cut, type: 'Cargo / comisión', desc: 'Cargos del estado de cuenta', amount: ff });
