@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Baby Steps">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/app.css?v=2">
 <script src="config.js"></script>
 <script src="assets/chart.umd.min.js"></script>
 <script src="assets/xlsx.full.min.js"></script>
@@ -88,6 +88,7 @@
     <button class="tab-btn px-3 py-2.5 text-sm font-semibold border-b-2" data-tab="pasos">🪜 Baby Steps</button>
     <button class="tab-btn px-3 py-2.5 text-sm font-semibold border-b-2" data-tab="presupuesto">🧮 Presupuesto</button>
     <button class="tab-btn px-3 py-2.5 text-sm font-semibold border-b-2" data-tab="gastos">🧾 Gastos</button>
+    <button class="tab-btn px-3 py-2.5 text-sm font-semibold border-b-2" data-tab="tarjetas">💳 Tarjetas</button>
     <button class="tab-btn px-3 py-2.5 text-sm font-semibold border-b-2" data-tab="perfil">⚙️ Perfil</button>
   </nav>
 </header>
@@ -103,6 +104,8 @@
   <section id="tab-presupuesto" class="tab hidden fade-in"></section>
 
   <!-- GASTOS -->
+  <section id="tab-tarjetas" class="tab hidden fade-in"></section>
+
   <section id="tab-gastos" class="tab hidden fade-in">
     <div class="mb-4">
       <h2 class="text-xl font-bold">Registro diario de gastos</h2>
@@ -257,6 +260,9 @@ function defaults() {
     budgets: {},
     tx: [],
     withdrawals: [],
+    cards: [],
+    cardTx: [],
+    statements: [],
     reached: {},
     savedAt: null
   };
@@ -374,6 +380,7 @@ function snowPlan() {
 function retireBase() { return S.bs4.gross > 0 ? S.bs4.gross : S.profile.income; }
 
 function computeStatus() {
+  syncCardDebts();
   const p = S.profile;
   const goal1 = p.bs1Goal || 0;
   const active = S.debts.filter(d => d.balance > 0.005).sort((a, b) => a.balance - b.balance);
@@ -463,6 +470,10 @@ function snowballNow() { return (STATUS?.extraOn ? S.bs2.extra : 0) + S.debts.fi
 
 function addTx({ date, cat, desc, amount, linkDebt, linkFund }) {
   amount = round2(amount);
+  if (cat === 'Deudas' && linkDebt) {
+    const card = cardByDebt(linkDebt);
+    if (card) { addCardMove(card, { date, type: 'Pago', desc, amount }); return cardPaidMsg(card); }
+  }
   const t = { id: uid(), date, cat, desc: desc || '', amount };
   let msg = '';
   if (cat === 'Deudas' && linkDebt) {
@@ -485,6 +496,7 @@ function deleteTx(id) {
   const i = S.tx.findIndex(t => t.id === id); if (i < 0) return;
   const t = S.tx[i];
   if (t.link?.type === 'debt') { const d = S.debts.find(x => x.id === t.link.id); if (d) { d.balance = round2(d.balance + t.link.applied); if (d.balance > 0) delete d.paidAt; } }
+  if (t.link?.type === 'card') { const ct = S.cardTx.find(x => x.id === t.link.ctId); if (ct) { ct.txId = null; S.cardTx = S.cardTx.filter(x => x.id !== ct.id); } }
   if (t.link?.type === 'withdraw') { const w = S.withdrawals.find(x => x.id === t.link.wid); if (w) { S[w.key].saved = round2(S[w.key].saved + w.amount); S.withdrawals = S.withdrawals.filter(x => x.id !== w.id); } }
   if (t.link?.type === 'fund' && S[t.link.key]) S[t.link.key].saved = Math.max(0, round2(S[t.link.key].saved - t.link.applied));
   S.tx.splice(i, 1);
@@ -551,7 +563,11 @@ function renderPanel() {
       ${st.paused ? `<b>⏸ Bola de nieve en pausa.</b> Tu fondo inicial está en ${money(S.bs1.saved)} de ${money(S.profile.bs1Goal)}. Paga solo mínimos y repón ${money(S.profile.bs1Goal - S.bs1.saved)}.`
         : `<b>↻ Fondo de emergencia por reponer:</b> ${money(st.efSaved)} de ${money(st.efTarget)}.`}
       <button data-tab-go="pasos" class="ml-1 underline font-semibold">Ver plan</button></div>` : '';
-  $('#tab-panel').innerHTML = alertBox + `
+  const cAlerts = cardAlerts().filter(a => a.level !== 'info');
+  const cardBox = cAlerts.length ? `<div class="mb-4 rounded-2xl border ${cAlerts.some(a => a.level === 'danger') ? 'border-rose-300 bg-rose-50 dark:bg-rose-900/20 dark:border-rose-800 text-rose-800 dark:text-rose-200' : 'border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 text-amber-800 dark:text-amber-200'} p-4 text-sm">
+      <b>💳 Tarjetas:</b> ${cAlerts.slice(0, 3).map(a => a.text).join(' · ')}${cAlerts.length > 3 ? ` · y ${cAlerts.length - 3} más` : ''}
+      <button data-tab-go="tarjetas" class="ml-1 underline font-semibold">Ver tarjetas</button></div>` : '';
+  $('#tab-panel').innerHTML = alertBox + cardBox + `
   <div class="grid lg:grid-cols-3 gap-4">
     <div class="lg:col-span-2 rounded-2xl p-6 text-white bg-gradient-to-br from-emerald-600 to-emerald-800 shadow-sm">
       <p class="text-emerald-100 text-sm font-medium">Tu paso actual</p>
@@ -678,7 +694,7 @@ function bs2Body() {
     const r = month ? { month } : null;
     return `<tr class="${i === 0 ? 'bg-emerald-50/70 dark:bg-emerald-900/20' : ''} border-t border-slate-100 dark:border-slate-700">
       <td class="py-2.5 px-2 text-center font-bold text-slate-400">${i + 1}</td>
-      <td class="py-2.5 px-2"><div class="font-semibold">${esc(d.name)}</div>${i === 0 ? '<div class="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">🎯 Objetivo actual</div>' : ''}${d.rate ? `<div class="text-[11px] text-slate-400">${d.rate}% anual</div>` : ''}</td>
+      <td class="py-2.5 px-2"><div class="font-semibold">${esc(d.name)}${cardByDebt(d.id) ? ` <button data-action="card-open" data-id="${cardByDebt(d.id).id}" class="ml-1 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">💳 Tarjeta</button>` : ''}</div>${i === 0 ? '<div class="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">🎯 Objetivo actual</div>' : ''}${d.rate ? `<div class="text-[11px] text-slate-400">${d.rate}% anual</div>` : ''}</td>
       <td class="py-2.5 px-2 text-right font-semibold">${money(d.balance)}</td>
       <td class="py-2.5 px-2 text-right">${money(d.min)}</td>
       <td class="py-2.5 px-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">${money(snow)}${onlyMin ? '<div class="text-[11px] font-normal text-slate-400">se liquida solo con su mínimo</div>' : from > 1 ? `<div class="text-[11px] font-normal text-slate-400">desde mes ${from}</div>` : ''}</td>
@@ -951,6 +967,7 @@ function renderTxTab() {
       if (t.link?.type === 'debt') { const d = S.debts.find(x => x.id === t.link.id); link = `→ ${d ? esc(d.name) : 'deuda eliminada'}`; }
       if (t.link?.type === 'fund') link = `→ ${FUNDS[t.link.key] || ''}`;
       if (t.link?.type === 'withdraw') link = `← pagado con ${FUNDS[t.link.key] || 'fondo'}`;
+      if (t.link?.type === 'card') { const c = cardById(t.link.cardId); link = `💳 ${c ? esc(c.name) : 'tarjeta'}`; }
       return `<tr class="border-t border-slate-100 dark:border-slate-700">
         <td class="py-2 whitespace-nowrap text-slate-500">${t.date.slice(8, 10)}/${t.date.slice(5, 7)}</td>
         <td class="py-2"><span class="text-xs font-semibold px-2 py-0.5 rounded-full text-white" style="background:${CAT_COLOR[t.cat] || '#64748b'}">${esc(t.cat)}</span></td>
@@ -998,7 +1015,7 @@ function renderProfile() {
 
 function renderAll() {
   STATUS = computeStatus();
-  renderHeader(); renderPanel(); renderSteps(); renderBudget(); renderTxTab(); renderProfile(); renderSyncUI();
+  renderHeader(); renderPanel(); renderSteps(); renderBudget(); renderTxTab(); renderProfile(); renderCards(); renderSyncUI();
 }
 
 /* =================== INFORMES (PDF / EXCEL) =================== */
@@ -1040,6 +1057,7 @@ function txLinkText(t) {
   if (t.link?.type === 'debt') { const d = S.debts.find(x => x.id === t.link.id); return 'Deuda: ' + (d ? d.name : 'eliminada'); }
   if (t.link?.type === 'fund') return FUNDS[t.link.key] || '';
   if (t.link?.type === 'withdraw') return 'Pagado con ' + (FUNDS[t.link.key] || 'fondo');
+  if (t.link?.type === 'card') { const c = cardById(t.link.cardId); return 'Tarjeta ' + (c ? c.name : ''); }
   return '';
 }
 
@@ -1319,6 +1337,7 @@ const ACTIONS = {
   },
   'debt-pay': el => {
     const d = S.debts.find(x => x.id === el.dataset.id); if (!d) return;
+    if (cardByDebt(d.id)) return openCardPay(cardByDebt(d.id));
     openModal({ title: `Pago a ${d.name}`, okText: 'Registrar pago',
       fields: [{ id: 'amt', label: `Monto (saldo actual ${money(d.balance)})`, value: d.min }],
       check: { label: 'Registrar también en el historial del mes (categoría Deudas)', value: true },
@@ -1332,12 +1351,13 @@ const ACTIONS = {
   },
   'debt-edit': el => {
     const d = S.debts.find(x => x.id === el.dataset.id); if (!d) return;
-    openModal({ title: 'Editar deuda', fields: [
-      { id: 'name', label: 'Nombre', type: 'text', value: d.name }, { id: 'bal', label: 'Saldo actual', value: d.balance },
+    const lc = cardByDebt(d.id);
+    openModal({ title: 'Editar deuda' + (lc ? ' (saldo controlado por 💳 ' + lc.name + ')' : ''), fields: [
+      { id: 'name', label: 'Nombre', type: 'text', value: d.name }, ...(lc ? [] : [{ id: 'bal', label: 'Saldo actual', value: d.balance }]),
       { id: 'min', label: 'Pago mínimo', value: d.min }, { id: 'rate', label: 'Tasa anual % (opcional)', value: d.rate || '' }],
       onOk: v => {
         if (!v.name.trim()) { toast('El nombre es obligatorio', 'warn'); return false; }
-        d.name = v.name.trim(); d.balance = round2(num(v.bal)); d.min = round2(num(v.min)); d.rate = num(v.rate);
+        d.name = v.name.trim(); if (!lc) d.balance = round2(num(v.bal)); d.min = round2(num(v.min)); d.rate = num(v.rate);
         d.original = Math.max(d.original || 0, d.balance);
         if (d.balance > 0) delete d.paidAt; else d.paidAt = d.paidAt || today();
         commit(); toast('Deuda actualizada');
@@ -1345,6 +1365,7 @@ const ACTIONS = {
   },
   'debt-del': el => {
     const d = S.debts.find(x => x.id === el.dataset.id); if (!d || !confirm(`¿Eliminar la deuda "${d.name}"?`)) return;
+    S.cards.forEach(c => { if (c.debtId === d.id) c.debtId = null; });
     S.debts = S.debts.filter(x => x.id !== d.id); commit();
   },
   'use-avail': () => {
@@ -1412,6 +1433,34 @@ const ACTIONS = {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `copia-descartada-${today()}.json`;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
+  'card-new': el => openCardForm(null, el.dataset.debt || ''),
+  'card-edit': el => openCardForm(cardById(el.dataset.id)),
+  'card-del': el => {
+    const c = cardById(el.dataset.id); if (!c) return;
+    if (!confirm(`¿Eliminar la tarjeta "${c.name}" con sus movimientos y estados de cuenta?` + (c.debtId ? '\n\nLa deuda vinculada del Baby Step 2 se conserva con su saldo actual.' : ''))) return;
+    const ids = new Set(S.cardTx.filter(t => t.cardId === c.id).map(t => t.txId).filter(Boolean));
+    S.tx = S.tx.filter(t => !ids.has(t.id));
+    S.cardTx = S.cardTx.filter(t => t.cardId !== c.id);
+    S.statements = S.statements.filter(t => t.cardId !== c.id);
+    S.cards = S.cards.filter(x => x.id !== c.id);
+    cardSel = null; commit(); toast('Tarjeta eliminada');
+  },
+  'card-open': el => { cardSel = el.dataset.id; cardCycle = 'actual'; showTab('tarjetas'); renderCards(); },
+  'card-back': () => { cardSel = null; renderCards(); window.scrollTo({ top: 0 }); },
+  'cm-add': el => submitCardMove(cardById(el.dataset.id)),
+  'cm-del': el => {
+    const t = S.cardTx.find(x => x.id === el.dataset.id); if (!t) return;
+    if (!confirm('¿Eliminar este movimiento? También se quita del historial de gastos.')) return;
+    if (t.txId) S.tx = S.tx.filter(x => x.id !== t.txId);
+    S.cardTx = S.cardTx.filter(x => x.id !== t.id); commit();
+  },
+  'cm-reserve': el => {
+    const t = S.cardTx.find(x => x.id === el.dataset.id); if (!t) return;
+    t.reserve = t.reserve === 'si' ? 'pendiente' : 'si'; commit();
+  },
+  'cm-prefill': el => { $('#cmType').value = 'Pago'; $('#cmAmt').value = el.dataset.v; updateCardMoveForm(); $('#cmAmt').focus(); },
+  'st-new': el => openStatementForm(cardById(el.dataset.id)),
+  'st-del': el => { if (!confirm('¿Eliminar este estado de cuenta?')) return; S.statements = S.statements.filter(x => x.id !== el.dataset.id); commit(); },
   'report-pdf': () => exportPdf(),
   'report-xlsx': () => exportXlsx(),
   'modal-close': () => closeModal()
@@ -1439,6 +1488,8 @@ document.addEventListener('change', e => {
   if (el.id === 'txMonth') { txMonth = el.value || monthKey(); renderTxTab(); return; }
   if (el.id === 'txFilter') { renderTxTab(); return; }
   if (el.id === 'txCatSel') { renderTxLinks(); return; }
+  if (el.id === 'cmType') { updateCardMoveForm(); return; }
+  if (el.id === 'cmCycle') { cardCycle = el.value; renderCards(); return; }
   if (el.id === 'importFile') {
     const file = el.files[0]; if (!file) return;
     const rd = new FileReader();
@@ -1456,6 +1507,7 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.id === 'cmAmt') { updateCardMoveForm(); return; }
   if (el.dataset.plan) { getBudget(budMonth).plan[el.dataset.plan] = Math.max(0, num(el.value)); persist(); updateBudgetDynamic(); }
   else if (el.id === 'budIncome') { getBudget(budMonth).income = Math.max(0, num(el.value)); persist(); updateBudgetDynamic(); }
 });
@@ -1480,6 +1532,416 @@ $('#themeBtn').addEventListener('click', () => {
   try { localStorage.setItem('rbs_theme', dark ? 'dark' : 'light'); } catch (e) {}
   renderAll();
 });
+
+/* =================== TARJETAS DE CRÉDITO =================== */
+// Signo de cada tipo de movimiento sobre el saldo adeudado
+const CARD_TYPES = { 'Compra': 1, 'Retiro de efectivo': 1, 'Cargo / comisión': 1, 'Interés cobrado': 1, 'Pago': -1, 'Devolución': -1 };
+const SPEND_TYPES = ['Compra', 'Retiro de efectivo', 'Devolución'];   // llevan categoría de presupuesto elegida
+const isCharge = ty => CARD_TYPES[ty] > 0;
+const UTIL_LIMIT = 0.30;
+let cardSel = null, cardCycle = 'actual';
+
+const dparse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const dstr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const addDays = (s, n) => { const d = dparse(s); d.setDate(d.getDate() + n); return dstr(d); };
+const daysBetween = (a, b) => { const A = dparse(a), B = dparse(b); return Math.round((Date.UTC(B.getFullYear(), B.getMonth(), B.getDate()) - Date.UTC(A.getFullYear(), A.getMonth(), A.getDate())) / 86400000); };
+const fdate = s => s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : '—';
+const inDays = n => n === 0 ? 'hoy' : n === 1 ? 'mañana' : n > 0 ? `en ${n} días` : `hace ${-n} días`;
+
+function cardById(id) { return (S.cards || []).find(c => c.id === id); }
+function cardByDebt(id) { return id ? (S.cards || []).find(c => c.debtId === id) : null; }
+function cardMoves(c) { return S.cardTx.filter(t => t.cardId === c.id).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)); }
+function cardBalance(c, upTo) {
+  let b = num(c.opening && c.opening.balance);
+  for (const t of S.cardTx) if (t.cardId === c.id && (!upTo || t.date <= upTo)) b += CARD_TYPES[t.type] * t.amount;
+  return round2(b);
+}
+function syncCardDebts() {
+  for (const c of S.cards || []) {
+    if (!c.debtId) continue;
+    const d = S.debts.find(x => x.id === c.debtId);
+    if (!d) { c.debtId = null; continue; }
+    d.balance = round2(Math.max(0, cardBalance(c)));
+    d.original = Math.max(d.original || 0, d.balance);
+    if (d.balance <= 0.005) { if (!d.paidAt) d.paidAt = today(); } else delete d.paidAt;
+  }
+}
+// Ciclos: el estado de cuenta incluye los movimientos hasta el día de corte inclusive
+function cutOn(y, m, day) { const dim = new Date(y, m + 1, 0).getDate(); return new Date(y, m, Math.min(day, dim)); }
+function lastCut(c, ref = today()) {
+  const r = dparse(ref); let k = cutOn(r.getFullYear(), r.getMonth(), c.cutDay);
+  if (dstr(k) > ref) k = cutOn(r.getFullYear(), r.getMonth() - 1, c.cutDay);
+  return dstr(k);
+}
+function shiftCut(c, cut, n) { const k = dparse(cut); return dstr(cutOn(k.getFullYear(), k.getMonth() + n, c.cutDay)); }
+const dueFor = (c, cut) => addDays(cut, num(c.grace) || 0);
+function nextDue(c) { const l = lastCut(c), d1 = dueFor(c, l); return d1 >= today() ? d1 : dueFor(c, shiftCut(c, l, 1)); }
+function interestEst(c, from, to) {   // from exclusivo, to inclusivo
+  const r = num(c.rate) / 100 / (num(c.base) || 365);
+  if (!r || to <= from) return 0;
+  let bal = cardBalance(c, from), cur = from, I = 0;
+  for (const t of cardMoves(c).filter(t => t.date > from && t.date <= to)) {
+    I += Math.max(bal, 0) * r * daysBetween(cur, t.date); bal += CARD_TYPES[t.type] * t.amount; cur = t.date;
+  }
+  return I + Math.max(bal, 0) * r * daysBetween(cur, to);
+}
+// Cargos ya registrados como gasto y aún no cubiertos por pagos: pagar esto no es un gasto nuevo
+function cardPool(c) {
+  let p = 0;
+  for (const t of S.cardTx) if (t.cardId === c.id) {
+    if (isCharge(t.type) && t.counted) p += t.amount;
+    else if (t.type === 'Devolución') p -= t.amount;
+    else if (t.type === 'Pago') p -= (t.covered || 0);
+  }
+  return Math.max(0, round2(p));
+}
+function reservePending(c) {
+  const list = S.cardTx.filter(t => t.cardId === c.id && t.reserve === 'pendiente');
+  return { n: list.length, amt: round2(list.reduce((a, t) => a + t.amount, 0)) };
+}
+function addCardMove(c, { date, type, cat, desc, amount, reserve }) {
+  amount = round2(amount);
+  const t = { id: uid(), cardId: c.id, date, type, cat: '', desc: desc || '', amount };
+  const label = `${desc || type} · 💳 ${c.name}`;
+  if (isCharge(type)) {
+    t.cat = SPEND_TYPES.includes(type) ? (cat || 'Personal') : 'Deudas';
+    t.counted = true;
+    if (c.reserveOn && SPEND_TYPES.includes(type)) t.reserve = reserve ? 'si' : 'pendiente';
+    const g = { id: uid(), date, cat: t.cat, desc: label, amount, link: { type: 'card', cardId: c.id, ctId: t.id } };
+    S.tx.push(g); t.txId = g.id;
+  } else if (type === 'Devolución') {
+    t.cat = cat || 'Personal';
+    const g = { id: uid(), date, cat: t.cat, desc: label, amount: -amount, link: { type: 'card', cardId: c.id, ctId: t.id } };
+    S.tx.push(g); t.txId = g.id;
+  } else if (type === 'Pago') {
+    t.covered = round2(Math.min(amount, cardPool(c)));
+    t.excess = round2(amount - t.covered);
+    if (t.excess > 0.004) {
+      const g = { id: uid(), date, cat: 'Deudas', desc: `Abono a deuda · 💳 ${c.name}`, amount: t.excess, link: { type: 'card', cardId: c.id, ctId: t.id } };
+      S.tx.push(g); t.txId = g.id;
+    }
+  }
+  S.cardTx.push(t);
+  return t;
+}
+function cardPaidMsg(c) {
+  return c.debtId && cardBalance(c) <= 0.005 ? `🎉 ¡${c.name} quedó en $0! Su cuota se suma a tu bola de nieve.` : '';
+}
+function latestStatement(c) { return S.statements.filter(x => x.cardId === c.id).sort((a, b) => b.cut.localeCompare(a.cut))[0] || null; }
+function statementStatus(st) {
+  const paid = round2(S.cardTx.filter(t => t.cardId === st.cardId && t.type === 'Pago' && t.date > st.cut && t.date <= (today() > st.due ? st.due : today())).reduce((a, t) => a + t.amount, 0));
+  const left = daysBetween(today(), st.due);
+  if (paid >= st.balance - 0.01) return { paid, key: 'total', level: 'ok', text: '✓ Pagado total' };
+  if (st.min > 0 && paid >= st.min - 0.01) return { paid, key: 'min', level: today() > st.due ? 'warn' : 'ok', text: today() > st.due ? 'Mínimo pagado (genera intereses)' : `Mínimo cubierto · falta ${money(st.balance - paid)} para el contado` };
+  if (today() > st.due) return { paid, key: 'late', level: 'danger', text: `⚠ Vencido sin pago mínimo (${fdate(st.due)})` };
+  return { paid, key: 'pend', level: left <= 5 ? 'warn' : 'info', text: `Pendiente · vence ${inDays(left)}` };
+}
+function cardAlerts() {
+  const out = [];
+  for (const c of S.cards || []) {
+    const bal = cardBalance(c), u = num(c.limit) > 0 ? bal / num(c.limit) : 0;
+    if (u > UTIL_LIMIT) out.push({ card: c, level: u >= 0.9 ? 'danger' : 'warn', text: `${esc(c.name)} usa el ${Math.round(u * 100)}% del límite (máx. recomendado 30%)` });
+    const st = latestStatement(c);
+    if (st) {
+      const ss = statementStatus(st);
+      if (ss.key === 'late') out.push({ card: c, level: 'danger', text: `${esc(c.name)}: pago vencido desde ${fdate(st.due)}` });
+      else if (ss.key === 'pend' && ss.level === 'warn') out.push({ card: c, level: 'warn', text: `${esc(c.name)}: pagar antes del ${fdate(st.due)} (${inDays(daysBetween(today(), st.due))})` });
+    } else if (c.cutDay) {
+      const due = dueFor(c, lastCut(c)), left = daysBetween(today(), due);
+      if (left >= 0 && left <= 5 && bal > 0) out.push({ card: c, level: 'warn', text: `${esc(c.name)}: fecha límite ${inDays(left)} (${fdate(due)})` });
+    }
+    const rp = reservePending(c);
+    if (c.reserveOn && rp.n) out.push({ card: c, level: 'info', text: `${esc(c.name)}: ${rp.n} compra(s) sin pasar a la Cuenta Reserva (${money(rp.amt)})` });
+    if (c.cutDay) { const k = daysBetween(today(), shiftCut(c, lastCut(c), 1)); if (k <= 2) out.push({ card: c, level: 'info', text: `${esc(c.name)}: corte ${inDays(k)}` }); }
+  }
+  return out;
+}
+function utilBar(u, h = 'h-2.5') {
+  const color = u > 0.7 ? 'bg-rose-500' : u > UTIL_LIMIT ? 'bg-amber-500' : 'bg-emerald-500';
+  return `<div class="relative ${h} rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+    <div class="h-full ${color} rounded-full transition-all duration-700" style="width:${(clamp01(u) * 100).toFixed(1)}%"></div>
+    <div class="absolute top-0 bottom-0 w-0.5 bg-slate-900/60 dark:bg-white/70" style="left:30%" title="30% del límite"></div></div>`;
+}
+
+/* ---------- Formularios ---------- */
+function openHtmlModal(title, html, okText, onOk) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="absolute inset-0 bg-slate-900/60" data-action="modal-close"></div>
+    <div class="relative ${CARD} w-full max-w-lg mx-4 fade-in max-h-[92vh] overflow-y-auto">
+      <h3 class="font-bold text-lg mb-4">${esc(title)}</h3>${html}
+      <div class="flex justify-end gap-2 mt-5"><button class="${BTN_S}" data-action="modal-close">Cancelar</button><button class="${BTN_P}" id="mf-ok">${okText}</button></div></div>`;
+  m.classList.remove('hidden'); m.classList.add('flex');
+  $('#mf-ok').onclick = () => { if (onOk() !== false) closeModal(); };
+  setTimeout(() => m.querySelector('input')?.focus(), 50);
+}
+const fld = (id, label, attrs = '', hint = '') => `<label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">${label}</span>
+  <input id="${id}" ${attrs} class="${INPUT} mt-1">${hint ? `<span class="block text-xs text-slate-400 mt-0.5">${hint}</span>` : ''}</label>`;
+
+function openCardForm(c, preDebt = '') {
+  const isNew = !c;
+  const taken = new Set((S.cards || []).filter(x => !c || x.id !== c.id).map(x => x.debtId).filter(Boolean));
+  const debts = S.debts.filter(d => !taken.has(d.id));
+  const pre = c || (preDebt ? { name: (S.debts.find(d => d.id === preDebt) || {}).name || '', debtId: preDebt, rate: (S.debts.find(d => d.id === preDebt) || {}).rate || '' } : {});
+  const linkVal = c ? (c.debtId || '') : (preDebt || 'new');
+  const html = `<div class="grid grid-cols-2 gap-3">
+    <div class="col-span-2">${fld('cfName', 'Nombre de la tarjeta', `type="text" maxlength="40" placeholder="Ej. TDC Cuscatlán DM" value="${esc(pre.name || '')}"`)}</div>
+    ${fld('cfBank', 'Banco', `type="text" maxlength="30" value="${esc(pre.bank || '')}"`)}
+    ${fld('cfLast4', 'Últimos 4 dígitos (opcional)', `type="text" inputmode="numeric" maxlength="4" value="${esc(pre.last4 || '')}"`)}
+    ${fld('cfLimit', 'Límite de crédito', `type="number" min="0" step="0.01" value="${pre.limit ?? ''}"`)}
+    ${fld('cfRate', 'Tasa de interés anual %', `type="number" min="0" step="0.01" value="${pre.rate ?? ''}"`, 'Ej. 49.99')}
+    ${fld('cfCut', 'Día de corte (1–31)', `type="number" min="1" max="31" step="1" value="${pre.cutDay ?? ''}"`)}
+    ${fld('cfGrace', 'Días para pagar después del corte', `type="number" min="0" max="60" step="1" value="${pre.grace ?? ''}"`, 'Ej. corte 8 y pago el 4 del mes siguiente = 27')}
+    ${fld('cfMinPct', '% de pago mínimo (opcional)', `type="number" min="0" step="0.01" value="${pre.minPct ?? ''}"`, 'Para estimar el mínimo, ej. 1.5')}
+    ${fld('cfBase', 'Días base del año', `type="number" min="360" max="366" step="1" value="${pre.base ?? 365}"`)}
+    <label class="block text-sm col-span-2"><span class="text-slate-500 dark:text-slate-400">Vincular con deuda del Baby Step 2</span>
+      <select id="cfLink" class="${INPUT} mt-1">
+        <option value="new" ${linkVal === 'new' ? 'selected' : ''}>➕ Crear deuda nueva en la bola de nieve</option>
+        ${debts.map(d => `<option value="${d.id}" ${linkVal === d.id ? 'selected' : ''}>${esc(d.name)} · ${money(d.balance)}</option>`).join('')}
+        <option value="" ${linkVal === '' ? 'selected' : ''}>Sin vincular (la uso sin deuda)</option>
+      </select><span class="block text-xs text-slate-400 mt-0.5">Al vincularla, el saldo de esa deuda lo calcula la tarjeta con sus compras y pagos.</span></label>
+    <div id="cfOpenWrap" class="col-span-2 grid grid-cols-2 gap-3">
+      ${fld('cfOpen', isNew ? 'Saldo actual de la tarjeta' : `Saldo inicial al ${fdate(c.opening?.date)}`, `type="number" step="0.01" value="${c ? num(c.opening?.balance) : ''}"`, isNew ? 'Lo que debes hoy. Si vinculas una deuda existente se usa su saldo.' : 'Saldo antes del primer movimiento registrado')}
+      ${fld('cfMin', 'Pago mínimo mensual actual', `type="number" min="0" step="0.01" value="${c && c.debtId ? ((S.debts.find(d => d.id === c.debtId) || {}).min ?? '') : ''}"`, 'Para la bola de nieve')}
+    </div>
+    <label class="col-span-2 flex items-center gap-2 text-sm"><input id="cfReserve" type="checkbox" class="w-4 h-4 accent-emerald-600" ${c ? (c.reserveOn ? 'checked' : '') : 'checked'}> Uso Cuenta Reserva (aparto el dinero de cada compra)</label>
+  </div>`;
+  openHtmlModal(isNew ? 'Agregar tarjeta' : 'Editar tarjeta', html, isNew ? 'Agregar' : 'Guardar', () => {
+    const name = $('#cfName').value.trim(), cut = Math.round(num($('#cfCut').value));
+    if (!name) { toast('Escribe el nombre de la tarjeta', 'warn'); return false; }
+    if (cut < 1 || cut > 31) { toast('El día de corte debe estar entre 1 y 31', 'warn'); return false; }
+    const link = $('#cfLink').value, openBal = round2(num($('#cfOpen').value)), minPay = round2(num($('#cfMin').value));
+    const card = c || { id: uid(), opening: { balance: 0, date: today() } };
+    Object.assign(card, { name, bank: $('#cfBank').value.trim(), last4: $('#cfLast4').value.replace(/\D/g, '').slice(0, 4),
+      limit: round2(num($('#cfLimit').value)), rate: num($('#cfRate').value), cutDay: cut, grace: Math.round(num($('#cfGrace').value)),
+      minPct: num($('#cfMinPct').value), base: Math.round(num($('#cfBase').value)) || 365, reserveOn: $('#cfReserve').checked });
+    if (link === 'new') {
+      const bal = isNew ? openBal : cardBalance(card);
+      const d = { id: uid(), name, balance: Math.max(0, bal), original: Math.max(0, bal), min: minPay, rate: card.rate };
+      S.debts.push(d); card.debtId = d.id; S.bs2.noDebts = false;
+      if (isNew) card.opening = { balance: openBal, date: today() };
+    } else if (link) {
+      const d = S.debts.find(x => x.id === link);
+      if (isNew) card.opening = { balance: d ? d.balance : openBal, date: today() };
+      if (d) { if (minPay) d.min = minPay; if (card.rate) d.rate = card.rate; }
+      card.debtId = link;
+    } else {
+      card.debtId = null;
+      if (isNew) card.opening = { balance: openBal, date: today() };
+    }
+    if (!isNew) {
+      card.opening.balance = openBal;
+      const d = card.debtId && S.debts.find(x => x.id === card.debtId);
+      if (d && minPay) d.min = minPay;
+    }
+    if (isNew) S.cards.push(card);
+    cardSel = card.id; commit(); showTab('tarjetas'); toast(isNew ? `💳 ${name} agregada` : 'Tarjeta actualizada');
+  });
+  const syncOpen = () => { const v = $('#cfLink').value; $('#cfOpenWrap').style.display = (isNew && v && v !== 'new') ? 'none' : ''; };
+  $('#cfLink').onchange = syncOpen; syncOpen();
+}
+
+function openCardPay(c) {
+  const st = latestStatement(c);
+  const html = `<p class="text-sm text-slate-500 dark:text-slate-400 mb-3">Saldo actual: <b>${money(cardBalance(c))}</b>${st ? ` · Último estado: contado ${money(st.balance)}, mínimo ${money(st.min)}` : ''}</p>
+    ${fld('cpAmt', 'Monto del pago', `type="number" min="0.01" step="0.01" value="${st ? st.min || '' : ''}"`)}
+    ${fld('cpDate', 'Fecha', `type="date" value="${today()}"`)}`;
+  openHtmlModal(`Pago a ${c.name}`, html, 'Registrar pago', () => {
+    const amt = num($('#cpAmt').value); if (amt <= 0) { toast('Monto inválido', 'warn'); return false; }
+    addCardMove(c, { date: $('#cpDate').value || today(), type: 'Pago', desc: 'Pago ' + c.name, amount: amt });
+    const msg = cardPaidMsg(c); commit(); msg ? toast(msg, 'party') : toast(`Pago de ${money(amt)} aplicado a ${c.name}`);
+  });
+}
+
+function openStatementForm(c) {
+  const cut = lastCut(c), due = dueFor(c, cut), bal = Math.max(0, cardBalance(c, cut));
+  const html = `<p class="text-sm text-slate-500 dark:text-slate-400 mb-3">Copia los datos de tu estado de cuenta o de la app del banco. Los valores sugeridos salen de tus registros.</p>
+    <div class="grid grid-cols-2 gap-3">
+      ${fld('sfCut', 'Fecha de corte', `type="date" value="${cut}"`)}
+      ${fld('sfDue', 'Fecha límite de pago', `type="date" value="${due}"`)}
+      ${fld('sfBal', 'Saldo al corte (pago de contado)', `type="number" min="0" step="0.01" value="${bal}"`)}
+      ${fld('sfMin', 'Pago mínimo', `type="number" min="0" step="0.01" value="${c.minPct ? round2(bal * c.minPct / 100) : ''}"`)}
+      ${fld('sfInt', 'Interés cobrado en el estado (opcional)', `type="number" min="0" step="0.01"`, 'Se registra como cargo (cuenta en Deudas)')}
+      ${fld('sfFee', 'Comisiones / otros cargos (opcional)', `type="number" min="0" step="0.01"`)}
+    </div>
+    ${c.debtId ? `<label class="flex items-center gap-2 text-sm mt-3"><input id="sfUpd" type="checkbox" class="w-4 h-4 accent-emerald-600" checked> Usar este pago mínimo en la bola de nieve (Baby Step 2)</label>` : ''}`;
+  openHtmlModal(`Estado de cuenta · ${c.name}`, html, 'Guardar', () => {
+    const s = { id: uid(), cardId: c.id, cut: $('#sfCut').value, due: $('#sfDue').value, balance: round2(num($('#sfBal').value)), min: round2(num($('#sfMin').value)) };
+    if (!s.cut || !s.due) { toast('Completa las fechas', 'warn'); return false; }
+    if (s.due < s.cut) { toast('La fecha límite debe ser posterior al corte', 'warn'); return false; }
+    const ii = num($('#sfInt').value), ff = num($('#sfFee').value);
+    if (ii > 0) addCardMove(c, { date: s.cut, type: 'Interés cobrado', desc: 'Interés del estado de cuenta', amount: ii });
+    if (ff > 0) addCardMove(c, { date: s.cut, type: 'Cargo / comisión', desc: 'Cargos del estado de cuenta', amount: ff });
+    S.statements = S.statements.filter(x => !(x.cardId === c.id && x.cut === s.cut));
+    S.statements.push(s);
+    if (c.debtId && $('#sfUpd')?.checked && s.min > 0) { const d = S.debts.find(x => x.id === c.debtId); if (d) d.min = s.min; }
+    commit(); toast('Estado de cuenta guardado');
+  });
+}
+
+function updateCardMoveForm() {
+  const c = cardById(cardSel); if (!c || !$('#cmType')) return;
+  const ty = $('#cmType').value;
+  $('#cmCatWrap').classList.toggle('hidden', !SPEND_TYPES.includes(ty));
+  $('#cmResWrap').classList.toggle('hidden', !(c.reserveOn && (ty === 'Compra' || ty === 'Retiro de efectivo')));
+  const amt = num($('#cmAmt').value), hint = $('#cmHint');
+  if (ty === 'Pago') {
+    const cov = Math.min(amt, cardPool(c)), ex = Math.max(0, amt - cov);
+    hint.innerHTML = amt > 0 ? `De este pago, <b>${money(cov)}</b> cubren compras que ya contaste como gasto (no se vuelven a contar)${ex > 0.004 ? ` y <b>${money(ex)}</b> se registran como <b>abono a deuda</b> en la categoría Deudas` : ''}.` : 'Los pagos no se cuentan dos veces: primero cubren las compras ya registradas como gasto.';
+  } else if (ty === 'Interés cobrado' || ty === 'Cargo / comisión') hint.textContent = 'Se suma al saldo y cuenta como gasto en la categoría Deudas.';
+  else if (ty === 'Devolución') hint.textContent = 'Reduce el saldo y descuenta el gasto de la categoría elegida.';
+  else hint.textContent = 'Se suma al saldo de la tarjeta y cuenta como gasto del mes en la categoría elegida.';
+}
+function submitCardMove(c) {
+  if (!c) return;
+  const amount = num($('#cmAmt').value), date = $('#cmDate').value, type = $('#cmType').value;
+  if (amount <= 0 || !date) return toast('Completa fecha y monto', 'warn');
+  addCardMove(c, { date, type, cat: $('#cmCat').value, desc: $('#cmDesc').value.trim(), amount, reserve: $('#cmRes').checked });
+  const msg = cardPaidMsg(c);
+  commit();
+  msg ? toast(msg, 'party') : toast(`${type}: ${money(amount)} · ${c.name}`);
+  const u = num(c.limit) ? cardBalance(c) / num(c.limit) : 0;
+  if (isCharge(type) && u > UTIL_LIMIT) toast(`⚠ ${c.name} ya usa el ${Math.round(u * 100)}% de su límite`, 'warn');
+  $('#cmAmt')?.focus();
+}
+
+/* ---------- Vistas ---------- */
+function cardTile(c) {
+  const bal = cardBalance(c), lim = num(c.limit), u = lim ? bal / lim : 0;
+  const due = c.cutDay ? nextDue(c) : null, nc = c.cutDay ? shiftCut(c, lastCut(c), 1) : null;
+  const st = latestStatement(c), ss = st ? statementStatus(st) : null;
+  return `<button data-action="card-open" data-id="${c.id}" class="text-left rounded-2xl p-5 text-white shadow-sm bg-gradient-to-br from-slate-800 to-slate-950 dark:from-slate-700 dark:to-slate-900 hover:ring-2 hover:ring-emerald-500 transition">
+    <div class="flex items-start justify-between gap-2"><div class="min-w-0"><p class="font-bold truncate">${esc(c.name)}</p><p class="text-xs text-slate-300 truncate">${esc(c.bank || '')}${c.last4 ? ` · •••• ${esc(c.last4)}` : ''}</p></div>
+      ${c.debtId ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">BS2</span>' : ''}</div>
+    <p class="text-2xl font-extrabold mt-4">${money(bal)}</p>
+    <p class="text-xs text-slate-300 mb-2">${lim ? `de ${money(lim)} · disponible ${money(lim - bal)}` : 'Sin límite registrado'}</p>
+    ${lim ? utilBar(u, 'h-2') : ''}
+    <div class="flex justify-between text-[11px] mt-2 ${u > UTIL_LIMIT ? 'text-amber-300 font-semibold' : 'text-slate-300'}"><span>Uso ${Math.round(u * 100)}%</span><span>Máx. 30%</span></div>
+    <div class="grid grid-cols-2 gap-2 mt-3 text-xs"><div><p class="text-slate-400">Próximo corte</p><p class="font-semibold">${nc ? fdate(nc) : '—'}</p></div>
+      <div><p class="text-slate-400">Fecha límite</p><p class="font-semibold">${due ? `${fdate(due)} <span class="font-normal text-slate-300">(${inDays(daysBetween(today(), due))})</span>` : '—'}</p></div></div>
+    ${ss ? `<p class="text-[11px] mt-2 ${ss.level === 'danger' ? 'text-rose-300' : ss.level === 'warn' ? 'text-amber-300' : 'text-emerald-300'}">${ss.text}</p>` : ''}
+  </button>`;
+}
+
+function renderCards() {
+  const root = $('#tab-tarjetas'); if (!root) return;
+  if (cardSel && !cardById(cardSel)) cardSel = null;
+  if (cardSel) return renderCardDetail(cardById(cardSel), root);
+  const cards = S.cards || [];
+  const totBal = cards.reduce((a, c) => a + Math.max(0, cardBalance(c)), 0), totLim = cards.reduce((a, c) => a + num(c.limit), 0);
+  const totInt = cards.reduce((a, c) => a + (c.cutDay ? interestEst(c, lastCut(c), today()) : 0), 0);
+  const res = cards.reduce((a, c) => { const r = reservePending(c); return { n: a.n + r.n, amt: a.amt + r.amt }; }, { n: 0, amt: 0 });
+  const alerts = cardAlerts();
+  const unlinked = S.debts.filter(d => d.balance > 0 && !cardByDebt(d.id) && /tdc|tarjeta|visa|master|credit/i.test(d.name));
+  const u = totLim ? totBal / totLim : 0;
+  root.innerHTML = `
+  <div class="flex flex-wrap items-end justify-between gap-3 mb-4">
+    <div><h2 class="text-xl font-bold">Tarjetas de crédito</h2>
+      <p class="text-sm text-slate-500 dark:text-slate-400">Cortes, fechas de pago, uso del límite e intereses. Las compras cuentan en tu presupuesto y los saldos alimentan la bola de nieve.</p></div>
+    <button class="${BTN_P}" data-action="card-new">＋ Agregar tarjeta</button>
+  </div>
+  ${unlinked.length ? `<div class="${CARD} !p-4 mb-4"><p class="text-sm font-semibold mb-2">Deudas de tu Baby Step 2 que parecen tarjetas:</p>
+    <div class="flex flex-wrap gap-2">${unlinked.map(d => `<button class="${BTN_S} text-xs" data-action="card-new" data-debt="${d.id}">💳 Configurar ${esc(d.name)} · ${money(d.balance)}</button>`).join('')}</div></div>` : ''}
+  ${cards.length ? `
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+    <div class="${CARD} !p-4"><p class="text-xs text-slate-500 dark:text-slate-400">Deuda en tarjetas</p><p class="text-xl font-bold text-rose-600 dark:text-rose-400">${money(totBal)}</p></div>
+    <div class="${CARD} !p-4"><p class="text-xs text-slate-500 dark:text-slate-400">Uso total del límite</p><p class="text-xl font-bold ${u > UTIL_LIMIT ? 'text-amber-600' : 'text-emerald-600 dark:text-emerald-400'}">${Math.round(u * 100)}%</p>${totLim ? utilBar(u, 'h-2') : ''}</div>
+    <div class="${CARD} !p-4"><p class="text-xs text-slate-500 dark:text-slate-400">Interés estimado del ciclo</p><p class="text-xl font-bold">${money(totInt)}</p><p class="text-[11px] text-slate-400">desde cada corte hasta hoy</p></div>
+    <div class="${CARD} !p-4"><p class="text-xs text-slate-500 dark:text-slate-400">Pendiente de pasar a Reserva</p><p class="text-xl font-bold ${res.n ? 'text-amber-600' : ''}">${money(res.amt)}</p><p class="text-[11px] text-slate-400">${res.n} compra(s)</p></div>
+  </div>
+  ${alerts.length ? `<div class="${CARD} !p-4 mb-4"><p class="text-sm font-semibold mb-2">Alertas</p><ul class="space-y-1.5 text-sm">${alerts.map(a => `<li class="flex gap-2"><span>${a.level === 'danger' ? '🔴' : a.level === 'warn' ? '🟠' : '🔵'}</span><button class="text-left hover:underline" data-action="card-open" data-id="${a.card.id}">${a.text}</button></li>`).join('')}</ul></div>` : ''}
+  <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">${cards.map(cardTile).join('')}</div>`
+  : `<div class="${CARD} text-center py-10"><p class="text-4xl mb-2">💳</p><p class="font-semibold">Aún no registras tarjetas</p>
+      <p class="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">Agrega cada tarjeta con su límite, tasa, día de corte y días para pagar. Vincúlala con su deuda del Baby Step 2 para que compras y pagos muevan la bola de nieve.</p>
+      <button class="${BTN_P} mt-4" data-action="card-new">＋ Agregar tarjeta</button></div>`}`;
+}
+
+function renderCardDetail(c, root) {
+  const bal = cardBalance(c), lim = num(c.limit), u = lim ? bal / lim : 0;
+  const lc = c.cutDay ? lastCut(c) : null, nc = lc ? shiftCut(c, lc, 1) : null, due = c.cutDay ? nextDue(c) : null;
+  const daily = Math.max(0, bal) * num(c.rate) / 100 / (num(c.base) || 365);
+  const cycInt = lc ? interestEst(c, lc, today()) : 0;
+  const rp = reservePending(c), st = latestStatement(c), ss = st ? statementStatus(st) : null;
+  const linked = c.debtId ? S.debts.find(d => d.id === c.debtId) : null;
+  // ciclos para el filtro
+  const cycles = [];
+  if (lc) { let to = lc; for (let i = 0; i < 12; i++) { const from = shiftCut(c, to, -1); cycles.push({ from, to }); if (c.opening?.date && from < c.opening.date && i > 0) break; to = from; } }
+  let from = '', to = '9999-12-31', label = 'Todos';
+  if (cardCycle === 'actual' && lc) { from = lc; to = '9999-12-31'; label = `Ciclo actual (desde ${fdate(addDays(lc, 1))})`; }
+  else if (cardCycle.includes('|')) { [from, to] = cardCycle.split('|'); label = `${fdate(addDays(from, 1))} – ${fdate(to)}`; }
+  const moves = cardMoves(c).filter(t => t.date > from && t.date <= to);
+  let run = cardBalance(c, from || '0000-00-00');
+  const rows = moves.map(t => { run = round2(run + CARD_TYPES[t.type] * t.amount); return { t, run }; }).reverse();
+  const statements = S.statements.filter(x => x.cardId === c.id).sort((a, b) => b.cut.localeCompare(a.cut));
+  const typeOpts = Object.keys(CARD_TYPES).map(k => `<option>${k}</option>`).join('');
+  const catOpts = CATS.filter(x => x.k !== 'Ahorro' && x.k !== 'Deudas').map(x => `<option ${x.k === 'Comida' ? 'selected' : ''}>${x.k}</option>`).join('');
+
+  root.innerHTML = `
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div class="flex items-center gap-3 min-w-0"><button class="${BTN_S} whitespace-nowrap shrink-0" data-action="card-back">← Tarjetas</button>
+      <div class="min-w-0"><h2 class="text-xl font-bold truncate">💳 ${esc(c.name)}</h2><p class="text-sm text-slate-500 dark:text-slate-400 truncate">${esc(c.bank || '')}${c.last4 ? ` · •••• ${esc(c.last4)}` : ''} · Tasa ${num(c.rate)}% anual${linked ? ` · vinculada a <b>${esc(linked.name)}</b> (BS2)` : ''}</p></div></div>
+    <div class="flex gap-2"><button class="${BTN_S}" data-action="card-edit" data-id="${c.id}">✎ Editar</button><button class="${BTN_D}" data-action="card-del" data-id="${c.id}">Eliminar</button></div>
+  </div>
+
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+    <div class="${CARD} !p-4"><p class="text-xs text-slate-500 dark:text-slate-400">Saldo adeudado</p><p class="text-xl font-bold ${bal > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600'}">${money(bal)}</p><p class="text-[11px] text-slate-400">${lim ? `Disponible ${money(lim - bal)}` : 'Registra el límite'}</p></div>
+    <div class="${CARD} !p-4 ${u > UTIL_LIMIT ? 'ring-2 ring-amber-400' : ''}"><p class="text-xs text-slate-500 dark:text-slate-400">Uso del límite</p><p class="text-xl font-bold ${u > UTIL_LIMIT ? 'text-amber-600' : 'text-emerald-600 dark:text-emerald-400'}">${Math.round(u * 100)}%</p>
+      ${lim ? utilBar(u, 'h-2') + `<p class="text-[11px] mt-1 ${u > UTIL_LIMIT ? 'text-amber-600 font-semibold' : 'text-slate-400'}">${u > UTIL_LIMIT ? `Bájalo a ${money(lim * UTIL_LIMIT)} (30%)` : `Máx. recomendado ${money(lim * UTIL_LIMIT)}`}</p>` : ''}</div>
+    <div class="${CARD} !p-4"><p class="text-xs text-slate-500 dark:text-slate-400">Interés estimado</p><p class="text-xl font-bold">${money(daily)}<span class="text-xs font-normal text-slate-400"> /día</span></p><p class="text-[11px] text-slate-400">Ciclo actual: ${money(cycInt)}</p></div>
+    <div class="${CARD} !p-4"><p class="text-xs text-slate-500 dark:text-slate-400">${c.reserveOn ? 'Pendiente de pasar a Reserva' : 'Cuenta Reserva'}</p><p class="text-xl font-bold ${rp.n ? 'text-amber-600' : ''}">${c.reserveOn ? money(rp.amt) : '—'}</p><p class="text-[11px] text-slate-400">${c.reserveOn ? `${rp.n} compra(s)` : 'Desactivada'}</p></div>
+  </div>
+
+  <div class="${CARD} mb-4"><div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+    <div><p class="text-xs text-slate-500 dark:text-slate-400">Último corte</p><p class="font-semibold">${lc ? fdate(lc) : '—'}</p></div>
+    <div><p class="text-xs text-slate-500 dark:text-slate-400">Próximo corte</p><p class="font-semibold">${nc ? `${fdate(nc)} <span class="font-normal text-slate-400">(${inDays(daysBetween(today(), nc))})</span>` : '—'}</p></div>
+    <div><p class="text-xs text-slate-500 dark:text-slate-400">Fecha límite de pago</p><p class="font-semibold ${due && daysBetween(today(), due) <= 5 ? 'text-amber-600' : ''}">${due ? `${fdate(due)} <span class="font-normal text-slate-400">(${inDays(daysBetween(today(), due))})</span>` : '—'}</p></div>
+    <div><p class="text-xs text-slate-500 dark:text-slate-400">Pago para no generar intereses</p><p class="font-semibold">${st ? money(Math.max(0, st.balance - ss.paid)) : lc ? money(Math.max(0, cardBalance(c, lc))) : '—'}</p><p class="text-[11px] text-slate-400">${st ? 'según estado de cuenta' : 'estimado al último corte'}</p></div>
+  </div>
+  ${ss ? `<p class="mt-3 text-sm ${ss.level === 'danger' ? 'text-rose-600' : ss.level === 'warn' ? 'text-amber-600' : 'text-emerald-600 dark:text-emerald-400'} font-semibold">Estado de cuenta del ${fdate(st.cut)}: ${ss.text} · pagado ${money(ss.paid)}</p>` : ''}</div>
+
+  <div class="grid lg:grid-cols-5 gap-4 mb-4">
+    <div class="${CARD} lg:col-span-2 space-y-3">
+      <h3 class="font-semibold">Registrar movimiento</h3>
+      <div class="grid grid-cols-2 gap-3">
+        <label class="text-sm"><span class="text-slate-500 dark:text-slate-400">Fecha</span><input id="cmDate" type="date" value="${today()}" class="${INPUT} mt-1"></label>
+        <label class="text-sm"><span class="text-slate-500 dark:text-slate-400">Tipo</span><select id="cmType" class="${INPUT} mt-1">${typeOpts}</select></label>
+      </div>
+      <label id="cmCatWrap" class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Categoría del presupuesto</span><select id="cmCat" class="${INPUT} mt-1">${catOpts}</select></label>
+      <label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Descripción</span><input id="cmDesc" type="text" maxlength="60" placeholder="Ej. Selectos Merliot" class="${INPUT} mt-1"></label>
+      <label class="block text-sm"><span class="text-slate-500 dark:text-slate-400">Monto</span><input id="cmAmt" type="number" min="0.01" step="0.01" placeholder="0.00" class="${INPUT} mt-1"></label>
+      <label id="cmResWrap" class="flex items-center gap-2 text-sm"><input id="cmRes" type="checkbox" class="w-4 h-4 accent-emerald-600"> Ya pasé este dinero a la Cuenta Reserva</label>
+      <p id="cmHint" class="text-xs text-slate-500 dark:text-slate-400"></p>
+      ${st ? `<div class="flex flex-wrap gap-2"><button class="${BTN_S} text-xs" data-action="cm-prefill" data-v="${st.min}">Pagar mínimo ${money(st.min)}</button><button class="${BTN_S} text-xs" data-action="cm-prefill" data-v="${round2(Math.max(0, st.balance - ss.paid))}">Pagar contado ${money(Math.max(0, st.balance - ss.paid))}</button></div>` : ''}
+      <button class="${BTN_P} w-full" data-action="cm-add" data-id="${c.id}">Registrar</button>
+    </div>
+    <div class="${CARD} lg:col-span-3">
+      <div class="flex items-center justify-between gap-2 mb-3"><h3 class="font-semibold">Estados de cuenta</h3><button class="${BTN_S} text-xs" data-action="st-new" data-id="${c.id}">＋ Registrar estado</button></div>
+      ${statements.length ? `<div class="overflow-x-auto"><table class="w-full text-sm min-w-[520px]"><thead><tr class="text-xs uppercase text-slate-500 dark:text-slate-400"><th class="text-left py-2">Corte</th><th class="text-left py-2">Límite pago</th><th class="text-right py-2">Contado</th><th class="text-right py-2">Mínimo</th><th class="text-right py-2">Pagado</th><th class="text-left py-2 pl-3">Estado</th><th></th></tr></thead><tbody>
+        ${statements.map(x => { const z = statementStatus(x); return `<tr class="border-t border-slate-100 dark:border-slate-700"><td class="py-2">${fdate(x.cut)}</td><td class="py-2">${fdate(x.due)}</td><td class="py-2 text-right">${money(x.balance)}</td><td class="py-2 text-right">${money(x.min)}</td><td class="py-2 text-right">${money(z.paid)}</td>
+          <td class="py-2 pl-3 text-xs font-semibold ${z.level === 'danger' ? 'text-rose-600' : z.level === 'warn' ? 'text-amber-600' : 'text-emerald-600 dark:text-emerald-400'}">${z.text}</td><td class="py-2 text-right"><button class="text-slate-400 hover:text-rose-500 px-1" data-action="st-del" data-id="${x.id}">✕</button></td></tr>`; }).join('')}
+      </tbody></table></div>` : `<p class="text-sm text-slate-500 dark:text-slate-400">Cuando llegue tu estado de cuenta, registra el saldo al corte y el pago mínimo. La app te avisará antes de la fecha límite y marcará si pagaste el total, el mínimo o si quedó vencido.</p>`}
+    </div>
+  </div>
+
+  <div class="${CARD}">
+    <div class="flex flex-wrap items-end justify-between gap-3 mb-3"><h3 class="font-semibold">Movimientos · <span class="font-normal text-slate-500">${label}</span></h3>
+      <select id="cmCycle" class="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm">
+        ${lc ? `<option value="actual" ${cardCycle === 'actual' ? 'selected' : ''}>Ciclo actual</option>` : ''}
+        ${cycles.map(k => `<option value="${k.from}|${k.to}" ${cardCycle === k.from + '|' + k.to ? 'selected' : ''}>Corte ${fdate(k.to)}</option>`).join('')}
+        <option value="todos" ${cardCycle === 'todos' || !lc ? 'selected' : ''}>Todos</option></select></div>
+    ${rows.length ? `<div class="overflow-x-auto"><table class="w-full text-sm min-w-[640px]"><thead><tr class="text-xs uppercase text-slate-500 dark:text-slate-400"><th class="text-left py-2">Fecha</th><th class="text-left py-2">Tipo</th><th class="text-left py-2">Descripción</th><th class="text-right py-2">Monto</th><th class="text-right py-2">Saldo</th>${c.reserveOn ? '<th class="text-center py-2">Reserva</th>' : ''}<th></th></tr></thead><tbody>
+      ${rows.map(({ t, run }) => `<tr class="border-t border-slate-100 dark:border-slate-700">
+        <td class="py-2 whitespace-nowrap text-slate-500">${fdate(t.date)}</td>
+        <td class="py-2"><span class="text-xs font-semibold px-2 py-0.5 rounded-full ${CARD_TYPES[t.type] < 0 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'}">${esc(t.type)}</span></td>
+        <td class="py-2">${esc(t.desc) || '<span class="text-slate-400">—</span>'}${t.cat ? ` <span class="text-xs text-slate-400">· ${esc(t.cat)}</span>` : ''}${t.type === 'Pago' && t.excess > 0.004 ? ` <span class="text-xs text-slate-400">· abono a deuda ${money(t.excess)}</span>` : ''}</td>
+        <td class="py-2 text-right font-semibold ${CARD_TYPES[t.type] < 0 ? 'text-emerald-600 dark:text-emerald-400' : ''}">${CARD_TYPES[t.type] < 0 ? '−' : ''}${money(t.amount)}</td>
+        <td class="py-2 text-right">${money(run)}</td>
+        ${c.reserveOn ? `<td class="py-2 text-center">${t.reserve ? `<button data-action="cm-reserve" data-id="${t.id}" class="text-xs font-semibold px-2 py-0.5 rounded-full ${t.reserve === 'si' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'}">${t.reserve === 'si' ? '✓ Sí' : '✗ Pendiente'}</button>` : '<span class="text-xs text-slate-400">—</span>'}</td>` : ''}
+        <td class="py-2 text-right"><button class="text-slate-400 hover:text-rose-500 px-2" data-action="cm-del" data-id="${t.id}">✕</button></td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="text-sm text-slate-400 py-6 text-center">Sin movimientos en este periodo.</p>'}
+    <p class="text-xs text-slate-400 mt-3">El interés es una estimación diaria con la tasa de la tarjeta (${num(c.rate)}% ÷ ${num(c.base) || 365} días). Si pagas el saldo total del estado de cuenta antes de la fecha límite, normalmente el banco no cobra intereses de las compras.</p>
+  </div>`;
+  updateCardMoveForm();
+}
 
 /* =================== SINCRONIZACIÓN CON GOOGLE DRIVE =================== */
 // Los datos se guardan en la carpeta oculta de la app en tu Drive (appDataFolder).
