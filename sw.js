@@ -1,9 +1,9 @@
 // Service worker: guarda la app en el dispositivo para que abra sin internet.
 // Cambia VERSION cuando publiques una actualización para refrescar la caché.
-const VERSION = 'babysteps-v7';
+const VERSION = 'babysteps-v8';
 const ASSETS = [
   './', './index.html', './config.js', './manifest.json',
-  './assets/app.css?v=7', './assets/chart.umd.min.js', './assets/xlsx.full.min.js',
+  './assets/app.css?v=8', './assets/chart.umd.min.js', './assets/xlsx.full.min.js',
   './assets/icon-192.png', './assets/icon-512.png', './assets/icon-maskable-512.png', './assets/apple-touch-icon.png',
   './assets/fonts/inter-latin-400-normal.woff2', './assets/fonts/inter-latin-500-normal.woff2',
   './assets/fonts/inter-latin-600-normal.woff2', './assets/fonts/inter-latin-700-normal.woff2',

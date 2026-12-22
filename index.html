@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Baby Steps">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="stylesheet" href="assets/app.css?v=7">
+<link rel="stylesheet" href="assets/app.css?v=8">
 <script src="config.js"></script>
 <script src="assets/chart.umd.min.js"></script>
 <script src="assets/xlsx.full.min.js"></script>
@@ -385,6 +385,7 @@ function retireBase() { return S.bs4.gross > 0 ? S.bs4.gross : S.profile.income;
 
 function computeStatus() {
   syncCardDebts();
+  refreshDebtEstimates();
   const p = S.profile;
   const goal1 = p.bs1Goal || 0;
   const active = S.debts.filter(d => d.balance > 0.005).sort((a, b) => a.balance - b.balance);
@@ -484,8 +485,7 @@ function addTx({ date, cat, desc, amount, linkDebt, linkFund, pay }) {
   if (cat === 'Deudas' && linkDebt) {
     const d = S.debts.find(x => x.id === linkDebt);
     if (d) {
-      const ap = round2(Math.min(amount, d.balance));
-      d.balance = round2(d.balance - ap); d.balanceDate = date;
+      const ap = applyDebtPayment(d, amount, date);
       t.link = { type: 'debt', id: d.id, applied: ap };
       if (d.balance <= 0.005) { d.balance = 0; d.paidAt = today(); msg = `🎉 ¡${d.name} liquidada! Tu bola de nieve ahora es de ${money(snowballNow())}/mes.`; }
     }
@@ -500,7 +500,7 @@ function addTx({ date, cat, desc, amount, linkDebt, linkFund, pay }) {
 function deleteTx(id) {
   const i = S.tx.findIndex(t => t.id === id); if (i < 0) return;
   const t = S.tx[i];
-  if (t.link?.type === 'debt') { const d = S.debts.find(x => x.id === t.link.id); if (d) { d.balance = round2(d.balance + t.link.applied); if (d.balance > 0) delete d.paidAt; } }
+  if (t.link?.type === 'debt') { const d = S.debts.find(x => x.id === t.link.id); if (d) { const b = debtBase(d); b.balance = round2(b.balance + t.link.applied); refreshDebtEstimates(); } }
   if (t.link?.type === 'card') { const ct = S.cardTx.find(x => x.id === t.link.ctId); if (ct) { ct.txId = null; S.cardTx = S.cardTx.filter(x => x.id !== ct.id); } }
   if (t.link?.type === 'withdraw') { const w = S.withdrawals.find(x => x.id === t.link.wid); if (w) { S[w.key].saved = round2(S[w.key].saved + w.amount); S.withdrawals = S.withdrawals.filter(x => x.id !== w.id); } }
   if (t.link?.type === 'fund' && S[t.link.key]) S[t.link.key].saved = Math.max(0, round2(S[t.link.key].saved - t.link.applied));
@@ -700,7 +700,9 @@ function bs2Body() {
     return `<tr class="${i === 0 ? 'bg-emerald-50/70 dark:bg-emerald-900/20' : ''} border-t border-slate-100 dark:border-slate-700">
       <td class="py-2.5 px-2 text-center font-bold text-slate-400">${i + 1}</td>
       <td class="py-2.5 px-2"><div class="font-semibold">${esc(d.name)}${cardByDebt(d.id) ? ` <button data-action="card-open" data-id="${cardByDebt(d.id).id}" class="ml-1 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">💳 Tarjeta</button>` : ''}</div>${i === 0 ? '<div class="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">🎯 Objetivo actual</div>' : ''}${d.rate ? `<div class="text-[11px] text-slate-400">${d.rate}% anual</div>` : ''}${loanLine(d)}</td>
-      <td class="py-2.5 px-2 text-right font-semibold">${money(d.balance)}${d.balanceDate && !cardByDebt(d.id) ? `<div class="text-[11px] font-normal text-slate-400">al ${fdate(d.balanceDate)}</div>` : ''}</td>
+      <td class="py-2.5 px-2 text-right font-semibold">${d.est ? '≈ ' : ''}${money(d.balance)}${cardByDebt(d.id) ? '' : d.est
+        ? `<div class="text-[11px] font-normal text-amber-600 dark:text-amber-400" title="+${money(d.est.interest)} intereses − ${money(d.est.paid)} en ${d.est.cuotas} cuotas">estimado hoy</div><div class="text-[11px] font-normal text-slate-400">último real ${money(debtBase(d).balance)} al ${fdate(debtBase(d).date)}</div>`
+        : d.balanceDate ? `<div class="text-[11px] font-normal text-slate-400">al ${fdate(d.balanceDate)}</div>` : ''}</td>
       <td class="py-2.5 px-2 text-right">${money(d.min)}</td>
       <td class="py-2.5 px-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">${money(snow)}${onlyMin ? '<div class="text-[11px] font-normal text-slate-400">se liquida solo con su mínimo</div>' : from > 1 ? `<div class="text-[11px] font-normal text-slate-400">desde mes ${from}</div>` : ''}</td>
       <td class="py-2.5 px-2 text-right text-xs">${r ? `Mes ${r.month}<br><span class="text-slate-400">${futureMonth(r.month)}</span>${loanPayoffNote(d, r.month)}` : '—'}</td>
@@ -740,20 +742,21 @@ function bs2Body() {
   </div>
   </div>
 
-  <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-4">
-    <select id="d-kind" class="${INPUT}"><option value="prestamo">🏦 Préstamo</option><option value="tarjeta">💳 Tarjeta de crédito</option><option value="otro" selected>Otro</option></select>
-    <input id="d-name" placeholder="Nombre de la deuda" maxlength="40" class="${INPUT}">
-    <input id="d-bal" type="number" min="0" step="0.01" placeholder="Saldo a la fecha" class="${INPUT}">
-    <input id="d-min" type="number" min="0" step="0.01" placeholder="Cuota / pago mínimo" class="${INPUT}">
-    <input id="d-rate" type="number" min="0" step="0.01" placeholder="Tasa anual % (opc.)" class="${INPUT}">
+  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-2">
+    <label class="text-xs text-slate-500 dark:text-slate-400">Tipo<select id="d-kind" class="${INPUT} mt-1"><option value="prestamo">🏦 Préstamo</option><option value="tarjeta">💳 Tarjeta de crédito</option><option value="otro" selected>Otro</option></select></label>
+    <label class="text-xs text-slate-500 dark:text-slate-400">Nombre<input id="d-name" placeholder="Ej. CP Agrícola" maxlength="40" class="${INPUT} mt-1"></label>
+    <label class="text-xs text-slate-500 dark:text-slate-400">Saldo<input id="d-bal" type="number" min="0" step="0.01" placeholder="0.00" class="${INPUT} mt-1"></label>
+    <label class="text-xs text-slate-500 dark:text-slate-400">Saldo a la fecha de<input id="d-bdate" type="date" value="${today()}" max="${today()}" class="${INPUT} mt-1"></label>
+    <label class="text-xs text-slate-500 dark:text-slate-400">Cuota / pago mínimo<input id="d-min" type="number" min="0" step="0.01" placeholder="0.00" class="${INPUT} mt-1"></label>
+    <label class="text-xs text-slate-500 dark:text-slate-400">Tasa anual % (opc.)<input id="d-rate" type="number" min="0" step="0.01" placeholder="Ej. 10" class="${INPUT} mt-1"></label>
   </div>
+  <p id="dEstHint" class="text-xs text-slate-500 dark:text-slate-400 mb-3">Si el saldo es de una fecha pasada, la app estima el saldo de hoy sumando intereses y restando una cuota por cada mes transcurrido.</p>
   <div id="dLoanRow" class="hidden rounded-xl bg-slate-50 dark:bg-slate-900/60 p-3 mb-4">
     <p class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-2">Datos del préstamo (opcionales)</p>
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+    <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
       <label class="text-xs text-slate-500 dark:text-slate-400">Monto original<input id="d-principal" type="number" min="0" step="0.01" placeholder="Ej. 15237" class="${INPUT} mt-1"></label>
       <label class="text-xs text-slate-500 dark:text-slate-400">Plazo (meses)<input id="d-term" type="number" min="1" max="600" step="1" placeholder="Ej. 120" class="${INPUT} mt-1"></label>
       <label class="text-xs text-slate-500 dark:text-slate-400">Fecha de inicio<input id="d-start" type="date" class="${INPUT} mt-1"></label>
-      <label class="text-xs text-slate-500 dark:text-slate-400">Fecha del saldo<input id="d-bdate" type="date" value="${today()}" class="${INPUT} mt-1"></label>
     </div>
   </div>
   <button class="${BTN_P}" data-action="add-debt">+ Agregar deuda</button>
@@ -1113,7 +1116,7 @@ function stepRows() {
 }
 function loanCols(d) {
   const li = loanInfo(d);
-  return { kind: DEBT_KINDS[debtKind(d)], start: li && li.start ? fdate(li.start) : '', term: li && li.term ? li.term : '', end: li && li.end ? fdate(li.end) : '', bdate: d.balanceDate ? fdate(d.balanceDate) : '',
+  return { kind: DEBT_KINDS[debtKind(d)], start: li && li.start ? fdate(li.start) : '', term: li && li.term ? li.term : '', end: li && li.end ? fdate(li.end) : '', bdate: d.est ? `Estimado hoy (último real ${fdate(debtBase(d).date)})` : d.balanceDate ? fdate(d.balanceDate) : '',
     loanTxt: li ? [li.term && li.start ? `cuota ${li.paidN}/${li.term} · plazo hasta ${fdate(li.end)}` : li.term ? `plazo ${li.term} meses` : '', li.pctPaid !== undefined ? `${Math.round(li.pctPaid * 100)}% pagado` : ''].filter(Boolean).join(' · ') : '' };
 }
 function debtRows() {
@@ -1408,7 +1411,9 @@ const ACTIONS = {
     const name = $('#d-name').value.trim(), bal = num($('#d-bal').value), min = num($('#d-min').value), rate = num($('#d-rate').value), kind = $('#d-kind').value;
     if (!name || bal <= 0) return toast('Ingresa nombre y saldo a la fecha', 'warn');
     if (min <= 0) return toast('Ingresa la cuota o pago mínimo', 'warn');
-    const d = { id: uid(), name, kind, balance: round2(bal), original: round2(bal), min: round2(min), rate, balanceDate: $('#d-bdate')?.value || today() };
+    const bdate = $('#d-bdate')?.value || today();
+    if (bdate > today()) return toast('La fecha del saldo no puede ser futura', 'warn');
+    const d = { id: uid(), name, kind, balance: round2(bal), original: round2(bal), min: round2(min), rate, balanceDate: bdate, base: { balance: round2(bal), date: bdate } };
     if (kind === 'prestamo') {
       const pr = round2(num($('#d-principal').value)), term = Math.round(num($('#d-term').value)), start = $('#d-start').value;
       if (start && start > today()) return toast('La fecha de inicio no puede ser futura', 'warn');
@@ -1417,7 +1422,8 @@ const ACTIONS = {
     }
     S.debts.push(d);
     S.bs2.noDebts = false;
-    commit(); toast(`Deuda "${name}" agregada`);
+    commit();
+    toast(d.est ? `Deuda "${name}" agregada · saldo estimado hoy ≈ ${money(d.balance)} (${d.est.months} cuota${d.est.months === 1 ? '' : 's'} desde ${fdate(bdate)})` : `Deuda "${name}" agregada`);
   },
   'debt-pay': el => {
     const d = S.debts.find(x => x.id === el.dataset.id); if (!d) return;
@@ -1429,7 +1435,7 @@ const ACTIONS = {
         const amt = num(v.amt); if (amt <= 0) { toast('Monto inválido', 'warn'); return false; }
         let msg = '';
         if (v.check) msg = addTx({ date: today(), cat: 'Deudas', desc: 'Pago ' + d.name, amount: amt, linkDebt: d.id });
-        else { d.balance = round2(Math.max(0, d.balance - amt)); d.balanceDate = today(); if (d.balance <= 0.005) { d.balance = 0; d.paidAt = today(); msg = `🎉 ¡${d.name} liquidada! Tu bola de nieve ahora es de ${money(snowballNow())}/mes.`; } }
+        else { applyDebtPayment(d, amt, today()); if (d.balance <= 0.005) { d.balance = 0; d.paidAt = today(); msg = `🎉 ¡${d.name} liquidada! Tu bola de nieve ahora es de ${money(snowballNow())}/mes.`; } }
         commit(); msg ? toast(msg, 'party') : toast(`Pago de ${money(amt)} aplicado`);
       } });
   },
@@ -1573,6 +1579,7 @@ document.addEventListener('change', e => {
   if (el.id === 'txCatSel') { renderTxLinks(); renderTxPay(); return; }
   if (el.id === 'txPay') { updateTxPayHint(); return; }
   if (el.id === 'cmType') { updateCardMoveForm(); return; }
+  if (el.id === 'd-bdate') { updateDebtEstHint(); return; }
   if (el.id === 'd-kind') { $('#dLoanRow').classList.toggle('hidden', el.value !== 'prestamo'); return; }
   if (el.id === 'cmCycle') { cardCycle = el.value; renderCards(); return; }
   if (el.id === 'importFile') {
@@ -1593,6 +1600,7 @@ document.addEventListener('change', e => {
 document.addEventListener('input', e => {
   const el = e.target;
   if (el.id === 'cmAmt') { updateCardMoveForm(); return; }
+  if (['d-bal', 'd-min', 'd-rate', 'd-bdate'].includes(el.id)) { updateDebtEstHint(); return; }
   if (el.dataset.plan) { getBudget(budMonth).plan[el.dataset.plan] = Math.max(0, num(el.value)); persist(); updateBudgetDynamic(); }
   else if (el.id === 'budIncome') { getBudget(budMonth).income = Math.max(0, num(el.value)); persist(); updateBudgetDynamic(); }
 });
@@ -1769,6 +1777,55 @@ function utilBar(u, h = 'h-2.5') {
     <div class="absolute top-0 bottom-0 w-0.5 bg-slate-900/60 dark:bg-white/70" style="left:30%" title="30% del límite"></div></div>`;
 }
 
+/* ---------- Saldo estimado a partir de un saldo pasado ---------- */
+// base = último saldo conocido {balance, date}. Por cada mes completo transcurrido: + interés mensual − cuota.
+// assume = cuántas de esas cuotas se dan por pagadas (por defecto, todas).
+function projectBalance(bal, from, rate, cuota, to, assume) {
+  const n = from && to > from ? Math.max(0, monthsBetween(from, to)) : 0;
+  const k = assume === undefined ? n : Math.max(0, Math.min(n, assume));
+  const r = num(rate) / 1200; let b = num(bal), interest = 0, paid = 0;
+  for (let i = 0; i < n && b > 0.005; i++) {
+    const it = b * r; interest += it; b += it;
+    if (i < k) { const c = Math.min(num(cuota), b); b -= c; paid += c; }
+  }
+  return { balance: round2(Math.max(0, b)), months: n, interest: round2(interest), paid: round2(paid), cuotas: k };
+}
+function debtBase(d) {
+  if (!d.base) d.base = { balance: num(d.balance), date: d.balanceDate || today() };
+  return d.base;
+}
+function refreshDebtEstimates() {
+  for (const d of S.debts) {
+    if (cardByDebt(d.id)) { d.est = null; continue; }
+    const b = debtBase(d);
+    const pr = projectBalance(b.balance, b.date, d.rate, d.min, today());
+    d.balanceDate = b.date;
+    if (pr.months > 0) {
+      d.balance = pr.balance; d.est = { months: pr.months, interest: pr.interest, paid: pr.paid, cuotas: pr.cuotas };
+      if (d.balance <= 0.005) { if (!d.paidAt) d.paidAt = addMonths(b.date, pr.months); } else delete d.paidAt;
+    } else { d.balance = round2(b.balance); d.est = null; if (d.balance > 0.005) delete d.paidAt; }
+  }
+}
+// Pago registrado en la app: cuenta como la cuota de ese mes (las anteriores sin registrar se dan por pagadas)
+function applyDebtPayment(d, amount, date) {
+  const b = debtBase(d);
+  const n = b.date && date > b.date ? Math.max(0, monthsBetween(b.date, date)) : 0;
+  const before = projectBalance(b.balance, b.date, d.rate, d.min, date, Math.max(0, n - 1)).balance;
+  const ap = round2(Math.min(amount, before));
+  d.base = { balance: round2(before - ap), date };
+  refreshDebtEstimates();
+  return ap;
+}
+function updateDebtEstHint() {
+  const h = $('#dEstHint'); if (!h) return;
+  const bal = num($('#d-bal').value), date = $('#d-bdate').value || today();
+  const pr = projectBalance(bal, date, $('#d-rate').value, $('#d-min').value, today());
+  h.innerHTML = bal > 0 && pr.months > 0
+    ? `≈ <b>Saldo estimado hoy: ${money(pr.balance)}</b> · ${pr.months} mes${pr.months === 1 ? '' : 'es'} desde ${fdate(date)}: +${money(pr.interest)} de intereses − ${money(pr.paid)} en ${pr.cuotas} cuota${pr.cuotas === 1 ? '' : 's'}.`
+    : 'Si el saldo es de una fecha pasada, la app estima el saldo de hoy sumando intereses y restando una cuota por cada mes transcurrido.';
+}
+function setDebtBase(d, balance, date) { d.base = { balance: round2(balance), date: date || today() }; refreshDebtEstimates(); }
+
 /* ---------- Préstamos ---------- */
 const DEBT_KINDS = { prestamo: 'Préstamo', tarjeta: 'Tarjeta de crédito', otro: 'Otro' };
 function debtKind(d) { return cardByDebt(d.id) ? 'tarjeta' : (d.kind || (/tdc|tarjeta|visa|master|credit/i.test(d.name) ? 'tarjeta' : /(^|\s)cp(\s|$)|pr[eé]stamo|personal|hipotec|veh[ií]culo|auto/i.test(d.name) ? 'prestamo' : 'otro')); }
@@ -1817,8 +1874,9 @@ function openDebtForm(d) {
     <label class="block text-sm col-span-2"><span class="text-slate-500 dark:text-slate-400">Tipo de deuda</span>
       <select id="dfKind" class="${INPUT} mt-1" ${lc ? 'disabled' : ''}>${Object.entries(DEBT_KINDS).map(([k, v]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${v}</option>`).join('')}</select>
       ${lc ? `<span class="block text-xs text-slate-400 mt-0.5">Vinculada a 💳 ${esc(lc.name)}: su saldo lo controla la tarjeta.</span>` : ''}</label>
-    ${lc ? '' : fld('dfBal', 'Saldo a la fecha', `type="number" min="0" step="0.01" value="${d.balance}"`)}
-    ${lc ? '' : fld('dfBDate', 'Fecha de ese saldo', `type="date" value="${d.balanceDate || today()}"`)}
+    ${lc ? '' : fld('dfBal', 'Último saldo conocido', `type="number" min="0" step="0.01" value="${debtBase(d).balance}"`)}
+    ${lc ? '' : fld('dfBDate', 'Fecha de ese saldo', `type="date" max="${today()}" value="${debtBase(d).date}"`)}
+    ${lc ? '' : `<p id="dfEst" class="col-span-2 text-xs text-slate-500 dark:text-slate-400 -mt-1"></p>`}
     ${fld('dfMin', 'Cuota / pago mínimo mensual', `type="number" min="0" step="0.01" value="${d.min}"`)}
     ${fld('dfRate', 'Tasa anual % (opcional)', `type="number" min="0" step="0.01" value="${d.rate || ''}"`)}
     <div id="dfLoan" class="col-span-2 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 p-3">
@@ -1840,7 +1898,9 @@ function openDebtForm(d) {
     }
     d.name = name; d.kind = k; d.min = round2(num($('#dfMin').value)); d.rate = num($('#dfRate').value);
     if (!lc) {
-      d.balance = round2(num($('#dfBal').value)); d.balanceDate = $('#dfBDate').value || today();
+      const bd = $('#dfBDate').value || today();
+      if (bd > today()) return modalErr('La fecha del saldo no puede ser futura.', 'dfBDate');
+      setDebtBase(d, num($('#dfBal').value), bd);
       if (d.balance > 0) delete d.paidAt; else d.paidAt = d.paidAt || today();
     }
     d.original = Math.max(d.original || 0, d.balance, num(d.principal));
@@ -1848,6 +1908,14 @@ function openDebtForm(d) {
   });
   const sync = () => { $('#dfLoan').style.display = (lc ? 'tarjeta' : $('#dfKind').value) === 'prestamo' ? '' : 'none'; };
   if (!lc) $('#dfKind').onchange = sync; sync();
+  if (!lc) {
+    const est = () => {
+      const pr = projectBalance(num($('#dfBal').value), $('#dfBDate').value || today(), $('#dfRate').value, $('#dfMin').value, today());
+      $('#dfEst').innerHTML = pr.months > 0 ? `≈ <b>Saldo estimado hoy: ${money(pr.balance)}</b> (${pr.months} mes${pr.months === 1 ? '' : 'es'}: +${money(pr.interest)} intereses − ${money(pr.paid)} en cuotas). Cuando tengas el saldo real, escríbelo con la fecha de hoy.` : 'Saldo al día: no se estima nada.';
+    };
+    ['dfBal', 'dfBDate', 'dfRate', 'dfMin'].forEach(id => { $('#' + id).addEventListener('input', est); $('#' + id).addEventListener('change', est); });
+    est();
+  }
 }
 
 /* ---------- Formularios ---------- */
