@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Baby Steps">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="stylesheet" href="assets/app.css?v=8">
+<link rel="stylesheet" href="assets/app.css?v=9">
 <script src="config.js"></script>
 <script src="assets/chart.umd.min.js"></script>
 <script src="assets/xlsx.full.min.js"></script>
@@ -186,6 +186,7 @@
             <input id="rpMonth" type="month" class="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm">
             <button data-action="report-pdf" class="rounded-lg px-3 py-2 text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">📄 Informe PDF</button>
             <button data-action="report-xlsx" class="rounded-lg px-3 py-2 text-sm font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600">📊 Excel (.xlsx)</button>
+            <button data-action="ai-copy" class="rounded-lg px-3 py-2 text-sm font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600">🤖 Copiar para Claude</button>
           </div>
           <p class="text-xs text-slate-400 mt-3">PDF: en la ventana de impresión elige <b>"Guardar como PDF"</b> como destino.</p>
         </div>
@@ -581,7 +582,8 @@ function renderPanel() {
       <div class="mt-5 h-3 rounded-full bg-white/20 overflow-hidden"><div class="h-full bg-white rounded-full transition-all duration-700" style="width:${(st.currentProgress * 100).toFixed(1)}%"></div></div>
       <p class="mt-1 text-xs text-emerald-100">${Math.round(st.currentProgress * 100)}% de este paso</p>
       <p class="mt-3 text-sm text-emerald-50">${st.nextAction}</p>
-      <button data-tab-go="pasos" class="mt-5 rounded-lg px-4 py-2 text-sm font-semibold bg-white text-emerald-700 hover:bg-emerald-50">Ir a mi plan →</button>
+      <div class="mt-5 flex flex-wrap gap-2"><button data-tab-go="pasos" class="rounded-lg px-4 py-2 text-sm font-semibold bg-white text-emerald-700 hover:bg-emerald-50">Ir a mi plan →</button>
+        <button data-action="ai-copy" class="rounded-lg px-4 py-2 text-sm font-semibold bg-emerald-900/40 text-white ring-1 ring-white/40 hover:bg-emerald-900/60">🤖 Copiar para Claude</button></div>
     </div>
     <div class="${CARD} flex flex-col">
       <p class="text-sm text-slate-500 dark:text-slate-400">Avance general del plan</p>
@@ -1093,6 +1095,110 @@ function renderAll() {
   }
 }
 
+/* =================== COPIAR PARA CLAUDE =================== */
+const AI_PRESETS = {
+  mensual: 'Analiza mi situación financiera de este mes según la metodología de los 7 Baby Steps: qué voy haciendo bien, dónde me desvié del presupuesto y 3 acciones concretas para el próximo mes.',
+  abono: '¿Cuánto puedo destinar como pago extra a mis deudas este mes sin romper el presupuesto? ¿A cuál deuda y por qué? Muéstrame cómo cambia mi fecha de salida de deudas.',
+  presupuesto: 'Revisa mi presupuesto base cero: ¿es realista frente a lo que realmente gasto? ¿Qué categorías ajustarías y por qué?',
+  tarjetas: 'Revisa mis tarjetas: uso del límite, fechas de corte y de pago, y riesgo de pagar intereses. ¿Qué debo pagar, cuánto y antes de qué fecha?',
+  libre: ''
+};
+const nf = n => money(n);
+function buildClaudeSummary(m, question, withTx) {
+  STATUS = computeStatus();
+  const st = STATUS, p = S.profile, L = [];
+  const margin = p.income - p.fixed - st.totalMin;
+  L.push(`# Mis finanzas — Plan 7 Baby Steps`, `Fecha: ${fdate(today())} · Mes analizado: ${monthName(m)} · Moneda: ${p.currency}`, '');
+  if (question) L.push(`## Mi pregunta`, question, '');
+  L.push(`## Perfil`,
+    `- Ingreso neto mensual: ${nf(p.income)}`, `- Gastos fijos (sin deudas): ${nf(p.fixed)}`,
+    `- Cuotas mínimas de deudas: ${nf(st.totalMin)}`, `- Margen libre: ${nf(margin)}`, '');
+  L.push(`## Baby Steps`, `- Paso actual: ${st.currentLabel} — ${st.currentTitle} (${pctTxt(st.currentProgress)})`);
+  stepRows().forEach(r => L.push(`- BS${r.n} ${r.name}: ${r.status}, ${pctTxt(r.pct)}${r.actual !== null ? ` · ${nf(r.actual)}` : ''}${r.goal ? ` de ${nf(r.goal)}` : ''}${r.detail ? ` · ${r.detail}` : ''}`));
+  L.push(`- Pago extra mensual para la bola de nieve: ${nf(S.bs2.extra)}${st.extraOn ? '' : ' (en espera)'}`, '');
+  if (st.active.length) {
+    L.push(`## Deudas (orden bola de nieve)`, `| # | Deuda | Tipo | Saldo | Tasa anual | Cuota mínima | Pago bola de nieve | Liquidación estimada | Préstamo |`, `|---|---|---|---|---|---|---|---|---|`);
+    snowPlan().rows.forEach(({ d, i, month, snow, onlyMin }) => {
+      const li = loanInfo(d), card = cardByDebt(d.id);
+      const saldo = d.est ? `≈ ${nf(d.balance)} (estimado; último real ${nf(debtBase(d).balance)} al ${fdate(debtBase(d).date)})` : `${nf(d.balance)}${d.balanceDate && !card ? ' al ' + fdate(d.balanceDate) : ''}`;
+      const loan = li ? [li.term && li.start ? `cuota ${li.paidN}/${li.term}, plazo hasta ${fdate(li.end)}` : li.term ? `plazo ${li.term} meses` : '', li.principal ? `monto original ${nf(li.principal)}` : '', li.ahead !== undefined ? `${li.ahead >= 0 ? 'adelantado' : 'atrasado'} ${nf(Math.abs(li.ahead))} vs plan del banco (estimado)` : ''].filter(Boolean).join('; ') : '—';
+      L.push(`| ${i + 1} | ${d.name} | ${DEBT_KINDS[debtKind(d)]} | ${saldo} | ${d.rate ? d.rate + '%' : '—'} | ${nf(d.min)} | ${nf(snow)}${onlyMin ? ' (se liquida con su mínimo)' : ''} | ${month ? `mes ${month} (${futureMonth(month)})` : '—'} | ${loan} |`);
+    });
+    L.push('', `- Deuda total: ${nf(st.debtTotal)} · Libre de deudas: ${st.sim.stuck ? 'pago insuficiente' : `${st.sim.months} meses (${futureMonth(st.sim.months)})`} · Intereses estimados restantes: ${nf(Math.max(0, st.sim.totalPaid - st.debtTotal))}`, '');
+  } else L.push(`## Deudas`, S.debts.length ? 'Todas liquidadas.' : 'Sin deudas registradas.', '');
+  const credits = (S.cards || []).filter(c => c.kind !== 'debito');
+  if (credits.length) {
+    L.push(`## Tarjetas de crédito`);
+    credits.forEach(c => {
+      const bal = cardBalance(c), lim = num(c.limit), lc = c.cutDay ? lastCut(c) : null, ls = latestStatement(c), ss = ls ? statementStatus(ls) : null, rp = reservePending(c);
+      L.push(`- ${c.name}${c.bank ? ' (' + c.bank + ')' : ''}: saldo ${nf(bal)}${lim ? ` de ${nf(lim)} (uso ${Math.round(bal / lim * 100)}%)` : ''}, tasa ${num(c.rate)}%` +
+        (lc ? `, último corte ${fdate(lc)}, próximo corte ${fdate(shiftCut(c, lc, 1))}, próxima fecha límite ${fdate(nextDue(c))}` : '') +
+        (ss ? `; estado de cuenta ${fdate(ls.cut)}: contado ${nf(ls.balance)}, mínimo ${nf(ls.min)}, pagado ${nf(ss.paid)} → ${ss.text}` : '') +
+        (rp.n ? `; ${rp.n} compra(s) sin pasar a Cuenta Reserva (${nf(rp.amt)})` : ''));
+    });
+    L.push('');
+  }
+  const bud = budgetRows(m), spent = spentByCat(m), spentTotal = Object.values(spent).reduce((a, b) => a + b, 0);
+  L.push(`## Presupuesto base cero — ${monthName(m)}`);
+  if (bud.hasBudget) {
+    L.push(`Ingreso: ${nf(bud.income)} · Asignado: ${nf(bud.plan)} · Por asignar: ${nf(bud.left)}`, '', `| Categoría | Planificado | Real | Diferencia |`, `|---|---|---|---|`);
+    bud.rows.filter(r => r.plan || r.real).forEach(r => L.push(`| ${r.cat} | ${nf(r.plan)} | ${nf(r.real)} | ${nf(r.diff)} |`));
+    L.push(`| **Total** | ${nf(bud.plan)} | ${nf(bud.real)} | ${nf(bud.plan - bud.real)} |`);
+  } else L.push('No hay presupuesto para este mes.');
+  L.push('');
+  const txs = txOf(m);
+  L.push(`## Gastos de ${monthName(m)}`, `Total: ${nf(spentTotal)} en ${txs.length} registros.`);
+  const byPay = {}; txs.forEach(t => { const k = payText(t); byPay[k] = (byPay[k] || 0) + t.amount; });
+  if (Object.keys(byPay).length) L.push(`Por forma de pago: ${Object.entries(byPay).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${nf(v)}`).join(' · ')}`);
+  if (withTx && txs.length) {
+    L.push('', `| Fecha | Categoría | Descripción | Forma de pago | Monto |`, `|---|---|---|---|---|`);
+    txs.forEach(t => L.push(`| ${fdate(t.date)} | ${t.cat} | ${(t.desc || '—').replace(/\|/g, '/')} | ${payText(t)} | ${nf(t.amount)} |`));
+  }
+  const al = cardAlerts();
+  if (al.length) L.push('', `## Alertas`, ...al.map(a => '- ' + a.text.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&')));
+  L.push('', `_Datos generados por mi app "Plan 7 Baby Steps". Los saldos marcados ≈ son estimaciones. Responde en español, con números concretos y pasos accionables._`);
+  return L.join('\n');
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px'; document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (err) {} ta.remove(); return ok;
+  }
+}
+function openClaudeCopy() {
+  const html = `<p class="text-sm text-slate-500 dark:text-slate-400 mb-3">Elige qué quieres preguntar. Se copiará tu pregunta junto con un resumen de tus datos para pegarlo en tu proyecto <b>Finanzas Personales</b> en Claude.</p>
+    <div class="space-y-1.5 text-sm">${[['mensual', '📊 Análisis del mes'], ['abono', '❄️ ¿Cuánto abonar a deudas?'], ['presupuesto', '🧮 Revisar mi presupuesto'], ['tarjetas', '💳 Revisar mis tarjetas'], ['libre', '✍️ Mi propia pregunta']].map(([k, v], i) =>
+      `<label class="flex items-center gap-2"><input type="radio" name="aiP" value="${k}" class="accent-emerald-600" ${i === 0 ? 'checked' : ''}> ${v}</label>`).join('')}</div>
+    <textarea id="aiQ" rows="2" maxlength="600" placeholder="Escribe tu pregunta…" class="${INPUT} mt-2 hidden"></textarea>
+    <div class="grid grid-cols-2 gap-3 mt-3">
+      <label class="text-sm"><span class="text-slate-500 dark:text-slate-400">Mes</span><input id="aiM" type="month" value="${monthKey()}" class="${INPUT} mt-1"></label>
+      <label class="flex items-end gap-2 text-sm pb-2"><input id="aiTx" type="checkbox" class="w-4 h-4 accent-emerald-600" checked> Incluir cada movimiento</label>
+    </div>
+    <details class="mt-3"><summary class="text-sm font-semibold cursor-pointer">Ver el texto que se copiará</summary>
+      <textarea id="aiPrev" rows="10" readonly class="${INPUT} mt-2 font-mono text-xs"></textarea></details>
+    <p class="text-xs text-slate-400 mt-2">Incluye tus montos financieros. Solo se copia a tu portapapeles: tú decides dónde pegarlo.</p>
+    <a href="https://claude.ai" target="_blank" rel="noopener" class="inline-block mt-2 text-sm font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">Abrir Claude ↗</a>`;
+  const current = () => {
+    const k = (document.querySelector('input[name="aiP"]:checked') || {}).value || 'mensual';
+    $('#aiQ').classList.toggle('hidden', k !== 'libre');
+    const q = k === 'libre' ? $('#aiQ').value.trim() : AI_PRESETS[k];
+    return buildClaudeSummary($('#aiM').value || monthKey(), q, $('#aiTx').checked);
+  };
+  openHtmlModal('🤖 Copiar para Claude', html, '📋 Copiar', () => {
+    const k = (document.querySelector('input[name="aiP"]:checked') || {}).value;
+    if (k === 'libre' && !$('#aiQ').value.trim()) return modalErr('Escribe tu pregunta.', 'aiQ');
+    const text = current();
+    copyText(text).then(ok => ok
+      ? toast('📋 Copiado. Pégalo en tu proyecto Finanzas Personales en Claude.', 'party')
+      : toast('No se pudo copiar automáticamente: abre "Ver el texto" y cópialo a mano.', 'warn'));
+  });
+  const upd = () => { $('#aiPrev').value = current(); $('#mf-err')?.classList.add('hidden'); $('#aiQ').classList.remove('ring-2', 'ring-rose-500'); };
+  document.querySelectorAll('#modal input[name="aiP"], #aiM, #aiTx').forEach(x => x.addEventListener('change', upd));
+  $('#aiQ').addEventListener('input', upd);
+  upd();
+}
+
 /* =================== INFORMES (PDF / EXCEL) =================== */
 const rpMonth = () => $('#rpMonth')?.value || monthKey();
 const pctTxt = p => Math.round(clamp01(p) * 100) + '%';
@@ -1550,6 +1656,7 @@ const ACTIONS = {
   'cm-prefill': el => { $('#cmType').value = 'Pago'; $('#cmAmt').value = el.dataset.v; updateCardMoveForm(); $('#cmAmt').focus(); },
   'st-new': el => openStatementForm(cardById(el.dataset.id)),
   'st-del': el => { if (!confirm('¿Eliminar este estado de cuenta?')) return; S.statements = S.statements.filter(x => x.id !== el.dataset.id); commit(); },
+  'ai-copy': () => openClaudeCopy(),
   'report-pdf': () => exportPdf(),
   'report-xlsx': () => exportXlsx(),
   'modal-close': () => closeModal()
